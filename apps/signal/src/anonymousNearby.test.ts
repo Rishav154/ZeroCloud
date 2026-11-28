@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -11,7 +10,7 @@ let closeCurrent: (() => Promise<void>) | null = null;
 afterEach(async () => { if (closeCurrent) await closeCurrent(); closeCurrent = null; });
 
 describe("anonymous Nearby endpoint", () => {
-  it("lists a server-computed fingerprint and drops workspace messages", async () => {
+  it("excludes itself from its peer list and drops workspace messages", async () => {
     const server = createServer();
     const nearby = attachAnonymousNearby(server, config);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -24,7 +23,7 @@ describe("anonymous Nearby endpoint", () => {
     const publicKey = new Uint8Array(32).fill(7);
     socket.send(JSON.stringify({ type: "nearby-enable", peerId: "00000000-0000-4000-8000-000000000001", alias: "Amber Acorn", publicKey: Buffer.from(publicKey).toString("base64"), keyAlg: "X25519" }));
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(received).toContainEqual({ type: "nearby-peers", peers: [{ peerId: "00000000-0000-4000-8000-000000000001", alias: "Amber Acorn", fingerprint: createHash("sha256").update(publicKey).digest("hex"), keyAlg: "X25519" }] });
+    expect(received).toContainEqual({ type: "nearby-peers", peers: [] });
     socket.send(JSON.stringify({ type: "join", workspaceId: "00000000-0000-4000-8000-000000000002", peerId: "00000000-0000-4000-8000-000000000003" }));
     socket.send(JSON.stringify({ type: "sync", workspaceId: "00000000-0000-4000-8000-000000000002" }));
     socket.send(JSON.stringify({ type: "auth", token: "invalid" }));

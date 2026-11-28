@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   parseServerMessage,
   type ClientSignalMessage,
@@ -23,10 +23,12 @@ export function useSignalSocket(
   accessToken: string | null,
 ): {
   send: (message: ClientSignalMessage) => boolean;
+  retry: () => void;
 } {
   const socketRef = useRef<WebSocket | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
+  const [retryVersion, setRetryVersion] = useState(0);
   const handlersRef = useRef(handlers);
   const setStatus = useSignalStore((state) => state.setStatus);
   handlersRef.current = handlers;
@@ -107,7 +109,7 @@ export function useSignalSocket(
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [accessToken, setStatus]);
+  }, [accessToken, retryVersion, setStatus]);
 
   const send = useCallback((message: ClientSignalMessage): boolean => {
     const socket = socketRef.current;
@@ -116,5 +118,13 @@ export function useSignalSocket(
     return true;
   }, []);
 
-  return { send };
+  const retry = useCallback((): void => {
+    attemptRef.current = 0;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+    setStatus("connecting");
+    setRetryVersion((version) => version + 1);
+  }, [setStatus]);
+
+  return { send, retry };
 }

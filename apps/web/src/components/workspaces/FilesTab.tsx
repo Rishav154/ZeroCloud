@@ -6,17 +6,12 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
+  useImperativeHandle,
+  type Ref,
 } from "react";
 import { MAX_FILE_SIZE, MAX_FILES_PER_WORKSPACE } from "@zerocloud/shared";
 import { Button } from "../ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../ui/card";
+import { Dialog } from "../ui/dialog";
 import {
   deleteLocalFile,
   readBlob,
@@ -30,8 +25,33 @@ import {
   requestViewerForgery,
 } from "../../lib/sync/syncEvents";
 import { useSyncStore } from "../../lib/sync/sync-store";
+import { usePeerStore } from "../../lib/peer-store";
 
 type PendingConflict = { file: File; existing: LibraryItem["entry"] };
+
+export type WorkspaceFileStats = {
+  count: number;
+  localBytes: number;
+  syncedCount: number;
+  syncTotal: number;
+  pullingCount: number;
+  waitingCount: number;
+  changes: number[];
+  storage: { used: number; quota: number } | null;
+};
+
+export type FilesTabHandle = { openPicker: () => void };
+
+type FilesTabProps = {
+  workspaceId: string;
+  role: "owner" | "editor" | "viewer";
+  fingerprint: string;
+  displayName: string;
+  droppedFiles?: File[] | null;
+  onDropHandled?: () => void;
+  onStatsChange?: (stats: WorkspaceFileStats) => void;
+  showDeleted?: boolean;
+};
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -67,12 +87,12 @@ export default function FilesTab({
   role,
   fingerprint,
   displayName,
-}: {
-  workspaceId: string;
-  role: "owner" | "editor" | "viewer";
-  fingerprint: string;
-  displayName: string;
-}) {
+  droppedFiles,
+  onDropHandled,
+  onStatsChange,
+  showDeleted = false,
+  ref,
+}: FilesTabProps & { ref?: Ref<FilesTabHandle> }) {
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [preparing, setPreparing] = useState<string | null>(null);
@@ -80,22 +100,14 @@ export default function FilesTab({
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(
     null,
   );
-  const [showDeleted, setShowDeleted] = useState(false);
   const [simulateQuotaFailure, setSimulateQuotaFailure] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
   const [replaceFileId, setReplaceFileId] = useState<string | null>(null);
   const [simulationRunning, setSimulationRunning] = useState(false);
   const simulationCancelled = useRef(false);
-  const syncPeers = useSyncStore((state) => state.peers);
   const syncFiles = useSyncStore((state) => state.files);
-  const connectedSyncPeers = Object.values(syncPeers).filter(
-    (status) => status !== "offline",
-  );
-  const syncingFileCount = Object.values(syncFiles).filter(
-    (file) => file.status === "queued" || file.status === "pulling",
-  ).length;
+  const peers = usePeerStore((state) => state.peers);
   const stableFileStatuses = Object.entries(syncFiles)
     .filter(([, file]) => file.status !== "pulling")
     .map(([fileId, file]) => `${fileId}:${file.status}`)
@@ -103,6 +115,9 @@ export default function FilesTab({
     .join("|");
   const pickerRef = useRef<HTMLInputElement>(null);
   const replacementRef = useRef<HTMLInputElement>(null);
+  const uploadFilesRef = useRef(uploadFiles);
+  uploadFilesRef.current = uploadFiles;
+  useImperativeHandle(ref, () => ({ openPicker: () => pickerRef.current?.click() }), []);
   const canWrite = role === "owner" || role === "editor";
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -138,6 +153,42 @@ export default function FilesTab({
   useEffect(() => {
     if (stableFileStatuses) void refresh();
   }, [refresh, stableFileStatuses]);
+
+  const dropHandledRef = useRef(onDropHandled);
+  dropHandledRef.current = onDropHandled;
+  useEffect(() => {
+    if (!droppedFiles?.length) return;
+    void uploadFilesRef.current(droppedFiles).finally(() => dropHandledRef.current?.());
+  }, [droppedFiles]);
+
+  useEffect(() => {
+    const liveItems = items.filter((item) => !item.entry.deleted);
+    const pullingCount = liveItems.filter((item) => item.status === "missing" && syncFiles[item.entry.fileId]?.status === "pulling").length;
+    const connectedPeers = Object.values(peers).filter((peer) => peer.dataChannelState === "open" && peer.workspaceState === "verified").length;
+    const waitingCount = connectedPeers === 0
+      ? liveItems.filter((item) => item.status === "missing" && syncFiles[item.entry.fileId]?.status !== "failed").length
+      : liveItems.filter((item) => item.status === "missing" && syncFiles[item.entry.fileId]?.status === "queued").length;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 6);
+    const changes = Array.from({ length: 7 }, () => 0);
+    for (const item of items) {
+      const day = new Date(item.entry.modifiedAt);
+      day.setHours(0, 0, 0, 0);
+      const index = Math.round((day.getTime() - start.getTime()) / 86_400_000);
+      if (index >= 0 && index < changes.length) changes[index] = (changes[index] ?? 0) + 1;
+    }
+    onStatsChange?.({
+      count: liveItems.length,
+      localBytes: liveItems.reduce((sum, item) => sum + (item.status === "present" ? item.entry.size : 0), 0),
+      syncedCount: liveItems.filter((item) => item.status === "present").length,
+      syncTotal: liveItems.length,
+      pullingCount,
+      waitingCount,
+      changes,
+      storage: usage,
+    });
+  }, [items, onStatsChange, peers, syncFiles, usage]);
 
   const visibleItems = useMemo(() => {
     const shown = items.filter((item) => showDeleted || !item.entry.deleted);
@@ -194,7 +245,7 @@ export default function FilesTab({
           },
           blob: file,
         },
-        simulateQuotaFailure
+        process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true" && simulateQuotaFailure
           ? {
               afterBlobPut: () => {
                 throw new DOMException(
@@ -421,318 +472,134 @@ export default function FilesTab({
     }
   }
 
-  function handleDrop(event: DragEvent<HTMLDivElement>): void {
-    event.preventDefault();
-    setDragActive(false);
-    if (canWrite) void uploadFiles(Array.from(event.dataTransfer.files));
-  }
-
-  const percentUsed = usage?.quota
-    ? Math.min(100, (usage.used / usage.quota) * 100)
-    : 0;
+  const liveCount = items.filter((item) => !item.entry.deleted).length;
+  const totalBytes = items.filter((item) => !item.entry.deleted).reduce((sum, item) => sum + item.entry.size, 0);
 
   return (
-    <Card className="border-zinc-800 bg-zinc-950">
-      <CardHeader>
-        <CardTitle>Workspace files</CardTitle>
-        <CardDescription>
-          Workspace files sync directly between secure peers. Local copies are
-          plaintext at rest in this browser.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        {error && (
-          <p
-            role="alert"
-            className="rounded-lg border border-rose-900 bg-rose-950/50 p-3 text-sm text-rose-200"
-          >
-            {error}
-          </p>
+    <section className="zc-files-card" aria-labelledby="files-title">
+      <header className="zc-files-card-header">
+        <h2 id="files-title">Files</h2>
+        <p className="zc-mono">{liveCount} FILES · {formatSize(totalBytes)}</p>
+      </header>
+
+      {error && <p role="alert" className="zc-inline-error">{error}</p>}
+      {preparing && <p role="status" className="zc-files-progress-copy">Preparing {preparing}…</p>}
+
+      <input
+        ref={pickerRef}
+        data-workspace-file-picker
+        className="hidden"
+        type="file"
+        multiple
+        onChange={(event) => {
+          const selected = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          void uploadFiles(selected);
+        }}
+      />
+      <input
+        ref={replacementRef}
+        className="hidden"
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          const id = replaceFileId;
+          event.currentTarget.value = "";
+          setReplaceFileId(null);
+          if (file && id) void uploadFiles([file], id);
+        }}
+      />
+
+      <Dialog open={conflict !== null} onClose={() => { setConflict(null); setQueuedFiles([]); }} title="File name conflict">
+        <p className="zc-dialog-copy">“{conflict?.file.name}” already exists. Replace the existing file or keep both?</p>
+        <div className="zc-actions">
+          <Button onClick={() => void resolveConflict("replace")}>Replace existing</Button>
+          <Button variant="outline" onClick={() => void resolveConflict("keep")}>Keep both</Button>
+          <Button variant="outline" onClick={() => { setConflict(null); setQueuedFiles([]); }}>Cancel</Button>
+        </div>
+      </Dialog>
+
+      {(process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true") && <div className="zc-file-dev-tools">
+        {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true" && canWrite && (
+          <Button variant="outline" disabled={simulationRunning} onClick={() => void simulateRandomOps()}>
+            {simulationRunning ? "Simulating…" : "Simulate random ops"}
+          </Button>
         )}
-        {usage && (
-          <div>
-            <div className="flex justify-between text-xs text-zinc-400">
-              <span>Browser storage</span>
-              <span>
-                {formatSize(usage.used)} / {formatSize(usage.quota)}
-              </span>
-            </div>
-              <progress
-                className={`mt-2 h-2 w-full accent-violet-400 ${percentUsed >= 80 ? "accent-amber-400" : ""}`}
-                value={percentUsed}
-                max={100}
-                aria-label="Browser storage used"
-              />
-            {percentUsed >= 80 && (
-              <p className="mt-1 text-xs text-amber-300">
-                Browser storage is at least 80% full.
-              </p>
-            )}
-          </div>
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs">
-          <span className="text-zinc-300">
-            {connectedSyncPeers.length === 0
-              ? "Offline: no peers connected"
-              : syncingFileCount > 0
-                ? `Syncing: ${syncingFileCount} files`
-                : connectedSyncPeers.some(
-                      (status) => status === "syncing" || status === "error",
-                    )
-                  ? `Syncing with ${connectedSyncPeers.length} peers`
-                  : `In sync with ${connectedSyncPeers.filter((status) => status === "in-sync").length} peers`}
-          </span>
-          {process.env.NODE_ENV === "development" && canWrite && (
-            <Button
-              variant="outline"
-              disabled={simulationRunning}
-              onClick={() => void simulateRandomOps()}
-            >
-              {simulationRunning
-                ? "Simulating (up to 60s)…"
-                : "Simulate random ops"}
-            </Button>
+        {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true" &&
+          role === "viewer" && process.env.NEXT_PUBLIC_DEBUG_FORGE_VIEWER === "true" && (
+            <Button variant="outline" onClick={() => requestViewerForgery(workspaceId)}>Forge viewer delta</Button>
           )}
-          {process.env.NODE_ENV === "development" &&
-            role === "viewer" &&
-            process.env.NEXT_PUBLIC_DEBUG_FORGE_VIEWER === "true" && (
-              <Button
-                variant="outline"
-                onClick={() => requestViewerForgery(workspaceId)}
-              >
-                Forge viewer delta (debug)
-              </Button>
-            )}
-        </div>
-        {canWrite && (
-          <div
-            onDragOver={(event) => {
-              event.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={handleDrop}
-            className={`rounded-xl border border-dashed p-6 text-center ${dragActive ? "border-violet-400 bg-violet-950/30" : "border-zinc-700 bg-zinc-900/40"}`}
-          >
-            <p className="text-sm text-zinc-300">
-              Drop files here to add them to this browser’s library
-            </p>
-            <Button
-              className="mt-3"
-              disabled={preparing !== null}
-              onClick={() => pickerRef.current?.click()}
-            >
-              Choose files
-            </Button>
-            <input
-              ref={pickerRef}
-              className="hidden"
-              type="file"
-              multiple
-              onChange={(event) => {
-                const selected = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = "";
-                void uploadFiles(selected);
-              }}
-            />
-            <input
-              ref={replacementRef}
-              className="hidden"
-              type="file"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                const id = replaceFileId;
-                event.currentTarget.value = "";
-                setReplaceFileId(null);
-                if (file && id) void uploadFiles([file], id);
-              }}
-            />
-            {preparing && (
-              <p className="mt-3 text-xs text-violet-200">
-                Hashing and saving {preparing}…
-              </p>
-            )}
-            {process.env.NODE_ENV === "development" && (
-              <label className="mt-3 flex items-center justify-center gap-2 text-xs text-zinc-500">
-                <input
-                  type="checkbox"
-                  checked={simulateQuotaFailure}
-                  onChange={(event) =>
-                    setSimulateQuotaFailure(event.currentTarget.checked)
-                  }
-                />
-                Simulate quota failure (development)
-              </label>
-            )}
-          </div>
-        )}
-        {conflict && (
-          <div
-            role="dialog"
-            aria-label="File name conflict"
-            className="rounded-lg border border-amber-800 bg-amber-950/30 p-4"
-          >
-            <p className="text-sm text-amber-100">
-              “{conflict.file.name}” already exists. Replace the existing file
-              or keep both?
-            </p>
-            <div className="mt-3 flex gap-2">
-              <Button onClick={() => void resolveConflict("replace")}>
-                Replace existing
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => void resolveConflict("keep")}
-              >
-                Keep both
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setConflict(null);
-                  setQueuedFiles([]);
-                }}
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        )}
-        <div className="flex items-center justify-between">
-          <p className="text-xs text-zinc-500">
-            {items.filter((item) => !item.entry.deleted).length} live ·{" "}
-            {items.filter((item) => item.entry.deleted).length} deleted
-          </p>
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
-            <input
-              type="checkbox"
-              checked={showDeleted}
-              onChange={(event) => setShowDeleted(event.currentTarget.checked)}
-            />
-            Show deleted
+        {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true" && (
+          <label className="zc-dev-toggle">
+            <input type="checkbox" checked={simulateQuotaFailure} onChange={(event) => setSimulateQuotaFailure(event.currentTarget.checked)} />
+            Simulate quota failure
           </label>
-        </div>
-        <div className="overflow-x-auto rounded-lg border border-zinc-800">
-          <table className="w-full min-w-[680px] text-left text-sm">
-            <thead className="bg-zinc-900 text-xs uppercase text-zinc-500">
-              <tr>
-                <th className="px-3 py-3">Name</th>
-                <th className="px-3 py-3">Size</th>
-                <th className="px-3 py-3">Status</th>
-                <th className="px-3 py-3">Last modified</th>
-                <th className="px-3 py-3">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800">
-              {visibleItems.map((item) => {
-                const fileSync = syncFiles[item.entry.fileId];
-                return (
-                  <tr key={item.entry.fileId}>
-                    <td
-                      className="max-w-64 truncate px-3 py-3"
-                      title={item.displayName}
-                    >
-                      {item.displayName}
-                    </td>
-                    <td className="px-3 py-3 text-zinc-400">
-                      {formatSize(item.entry.size)}
-                    </td>
-                    <td className="px-3 py-3">
-                      <span
-                        className={`rounded-full px-2 py-1 text-xs ${item.entry.deleted ? "bg-zinc-800 text-zinc-400" : fileSync?.status === "synced" ? "bg-emerald-950 text-emerald-300" : fileSync?.status === "pulling" ? "bg-sky-950 text-sky-200" : fileSync?.status === "failed" ? "bg-rose-950 text-rose-200" : "bg-amber-950 text-amber-300"}`}
-                      >
-                        {item.entry.deleted
-                          ? "Deleted-hidden"
-                          : fileSync?.status === "pulling"
-                            ? `Pulling ${Math.round(fileSync.progress * 100)}%`
-                            : fileSync?.status === "queued"
-                              ? "Queued"
-                              : fileSync?.status === "failed"
-                                ? "Failed"
-                                : fileSync?.status === "synced"
-                                  ? "Synced"
-                                  : item.status === "present"
-                                    ? "Present locally"
-                                    : "Missing"}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 text-xs text-zinc-400">
-                      {item.entry.authorName} ·{" "}
-                      {relativeTime(item.entry.modifiedAt)}
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex gap-2">
-                        {!item.entry.deleted && (
-                          <Button
-                            variant="outline"
-                            className="px-2 py-1 text-xs"
-                            onClick={() => void download(item)}
-                          >
-                            Download
-                          </Button>
-                        )}
-                        {fileSync?.status === "failed" && (
-                          <Button
-                            variant="outline"
-                            className="px-2 py-1 text-xs"
-                            onClick={() =>
-                              requestFileRetry(workspaceId, item.entry.fileId)
-                            }
-                          >
-                            Retry
-                          </Button>
-                        )}
-                        {canWrite && !item.entry.deleted && (
-                          <>
-                            <Button
-                              variant="outline"
-                              className="px-2 py-1 text-xs"
-                              disabled={preparing !== null}
-                              onClick={() => {
-                                setReplaceFileId(item.entry.fileId);
-                                replacementRef.current?.click();
-                              }}
-                            >
-                              Replace
-                            </Button>
-                            <Button
-                              variant="outline"
-                              className="px-2 py-1 text-xs text-rose-300"
-                              onClick={() => void remove(item)}
-                            >
-                              Delete
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {!loading && visibleItems.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={5}
-                    className="px-3 py-8 text-center text-sm text-zinc-500"
-                  >
-                    No files in this browser’s library yet.
-                  </td>
-                </tr>
-              )}
-              {loading && (
-                <tr>
-                  <td
-                    colSpan={5}
-                    className="px-3 py-8 text-center text-sm text-zinc-500"
-                  >
-                    Loading local library…
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </CardContent>
-    </Card>
+        )}
+      </div>}
+
+      <div className="zc-file-list" role="list">
+        {loading && Array.from({ length: 4 }, (_, index) => (
+          <div className="zc-file-skeleton" key={index} aria-hidden="true"><i /><span /><b /></div>
+        ))}
+        {!loading && visibleItems.map((item) => {
+          const fileSync = syncFiles[item.entry.fileId];
+          const fileIsMissing = item.status === "missing";
+          const pulling = fileIsMissing && fileSync?.status === "pulling";
+          const failed = fileIsMissing && fileSync?.status === "failed";
+          const extension = item.entry.name.includes(".") ? item.entry.name.split(".").pop()?.slice(0, 4).toUpperCase() ?? "FILE" : "FILE";
+          const status = item.entry.deleted
+            ? "Deleted"
+            : item.status === "present"
+              ? "On this device"
+              : pulling
+              ? "Pulling " + Math.round(fileSync.progress * 100) + "%"
+              : fileIsMissing && fileSync?.status === "queued"
+                ? "Queued"
+                : failed
+                  ? "Failed"
+                  : "Not on this device";
+          return (
+            <article className="zc-file-row" role="listitem" key={item.entry.fileId}>
+              <span className="zc-file-type" aria-hidden="true">{extension}</span>
+              <div className="zc-file-main">
+                <strong title={item.displayName}>{item.displayName}</strong>
+                <p className="zc-mono">{item.entry.authorName} · {relativeTime(item.entry.modifiedAt)} · {formatSize(item.entry.size)}</p>
+              </div>
+              <div className={"zc-file-status" + (failed ? " is-failed" : "")}>
+                {pulling ? (
+                  <>
+                    <span>{status}</span>
+                    <progress value={Math.max(0, Math.min(100, fileSync?.progress ?? 0) * 100)} max={100} aria-label={"Sync progress for " + item.entry.name} />
+                  </>
+                ) : failed ? (
+                  <>
+                    <span>{status}</span>
+                    <button type="button" onClick={() => requestFileRetry(workspaceId, item.entry.fileId)}>Retry</button>
+                  </>
+                ) : (
+                  <span>{status === "On this device" ? <><i aria-hidden="true">✓</i> {status}</> : status === "Not on this device" ? <>— {status}</> : status}</span>
+                )}
+              </div>
+              <details className="zc-file-menu">
+                <summary aria-label={"Actions for " + item.entry.name}>More</summary>
+                <div className="zc-file-menu-content">
+                  {!item.entry.deleted && <button type="button" onClick={() => void download(item)}>Download</button>}
+                  {!item.entry.deleted && canWrite && (
+                    <button type="button" disabled={preparing !== null} onClick={() => { setReplaceFileId(item.entry.fileId); replacementRef.current?.click(); }}>Replace</button>
+                  )}
+                  {!item.entry.deleted && canWrite && <button type="button" className="is-danger" onClick={() => void remove(item)}>Delete</button>}
+                </div>
+              </details>
+            </article>
+          );
+        })}
+        {!loading && visibleItems.length === 0 && (
+          <div className="zc-files-empty">
+            <p>{showDeleted ? "No deleted files to show." : "No files yet. Add files to share them with this workspace."}</p>
+            {canWrite && <Button onClick={() => pickerRef.current?.click()}>Add files</Button>}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

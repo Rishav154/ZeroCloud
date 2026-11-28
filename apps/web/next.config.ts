@@ -11,6 +11,10 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_BUILD_SHA:
       process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.BUILD_SHA ?? "local",
     NEXT_PUBLIC_BUILD_TIME: process.env.BUILD_TIME ?? new Date().toISOString(),
+    NEXT_PUBLIC_DEV_TOOLS:
+      process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true"
+        ? "true"
+        : "false",
   },
   async headers() {
     const securityHeaders = [

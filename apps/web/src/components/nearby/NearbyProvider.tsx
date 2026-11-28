@@ -12,7 +12,7 @@ import { publicConfig } from "../../lib/config";
 import { acceptInvite, createNearbyWorkspaceInvite, fetchInvite, revokeWorkspaceInvite, type WorkspaceView } from "../../lib/workspaces/api";
 import { loadBlockedFingerprints, saveBlockedFingerprints } from "../../lib/nearby/blockList";
 
-type NearbyContextValue = { identity: StoredIdentity | null; connect: (peerId: string) => void; enable: (alias: string) => boolean; disable: () => void; debugInject: (peerId: string, type: "sync" | "manifest") => void; sendFile: (peerId: string, file: File) => boolean; sendText: (peerId: string, text: string) => boolean; acceptOffer: (peerId: string, transferId: number) => void; declineOffer: (peerId: string, transferId: number, block?: boolean) => void; cancelFile: (peerId: string, transferId: number) => void; sendInvite: (peerId: string, workspace: WorkspaceView, role: "editor" | "viewer", expiresIn: "1h" | "24h") => Promise<void>; acceptInvite: (inviteId: string) => Promise<string | null>; declineInvite: (inviteId: string) => void; block: (fingerprint: string) => void; unblock: (fingerprint: string) => void };
+type NearbyContextValue = { identity: StoredIdentity | null; connect: (peerId: string) => void; enable: (alias: string) => boolean; disable: () => void; sendFile: (peerId: string, file: File) => boolean; sendText: (peerId: string, text: string) => boolean; acceptOffer: (peerId: string, transferId: number) => void; declineOffer: (peerId: string, transferId: number, block?: boolean) => void; cancelFile: (peerId: string, transferId: number) => void; sendInvite: (peerId: string, workspace: WorkspaceView, role: "editor" | "viewer", expiresIn: "1h" | "24h") => Promise<void>; acceptInvite: (inviteId: string) => Promise<string | null>; declineInvite: (inviteId: string) => void; block: (fingerprint: string) => void; unblock: (fingerprint: string) => void };
 const NearbyContext = createContext<NearbyContextValue | null>(null);
 
 export function NearbyProvider({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -46,12 +46,13 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
   const onMessage = useCallback((message: ServerSignalMessage) => {
     const manager = managerRef.current;
     const store = useNearbyStore.getState();
-    if (message.type === "nearby-peers") { store.setPeers(message.peers); manager?.updateDirectory(message.peers); }
-    else if (message.type === "nearby-peer-joined") { const peers = [...Object.values(useNearbyStore.getState().peers), message.peer]; store.setPeers(peers); manager?.updateDirectory(peers); }
+    const isSelf = (peer: { peerId: string; fingerprint: string }): boolean => peer.peerId === manager?.localPeerId || peer.fingerprint === identity?.fingerprint;
+    if (message.type === "nearby-peers") { const peers = message.peers.filter((peer) => !isSelf(peer)); store.setPeers(peers); manager?.updateDirectory(peers); }
+    else if (message.type === "nearby-peer-joined" && !isSelf(message.peer)) { const peers = [...Object.values(useNearbyStore.getState().peers), message.peer]; store.setPeers(peers); manager?.updateDirectory(peers); }
     else if (message.type === "nearby-peer-left") { store.removePeer(message.peerId); manager?.remove(message.peerId); }
     else if (message.type === "nearby-signal") void manager?.handleSignal(message.from, message.data);
     else if (message.type === "nearby-group-info") store.setGroupId(message.groupId);
-  }, []);
+  }, [identity]);
   const onOpen = useCallback(() => {
     const alias = pendingAlias ?? visibleAliasRef.current;
     if (!alias || !identity || !managerRef.current || !sendRef.current) return;
@@ -110,7 +111,6 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
   }, [identity]);
   const disable = useCallback((): void => { visibleAliasRef.current = null; setVisible(false); sendRef.current?.({ type: "nearby-disable" }); managerRef.current?.disable(); useNearbyStore.getState().reset(true); setPendingAlias(null); }, []);
   const connect = useCallback((peerId: string): void => managerRef.current?.connect(peerId), []);
-  const debugInject = useCallback((peerId: string, type: "sync" | "manifest"): void => managerRef.current?.debugInject(peerId, type), []);
   const sendFile = useCallback((peerId: string, file: File): boolean => managerRef.current?.sendFile(peerId, file) ?? false, []);
   const sendText = useCallback((peerId: string, text: string): boolean => managerRef.current?.sendText(peerId, text) ?? false, []);
   const acceptOffer = useCallback((peerId: string, transferId: number): void => managerRef.current?.acceptOffer(peerId, transferId), []);
@@ -166,7 +166,7 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
   }, [accessToken]);
   const block = useCallback((fingerprint: string): void => { blockedRef.current.add(fingerprint); managerRef.current?.block(fingerprint); saveBlockedFingerprints(blockedRef.current); useNearbyStore.getState().setBlocked([...blockedRef.current]); }, []);
   const unblock = useCallback((fingerprint: string): void => { blockedRef.current.delete(fingerprint); managerRef.current?.unblock(fingerprint); saveBlockedFingerprints(blockedRef.current); useNearbyStore.getState().setBlocked([...blockedRef.current]); }, []);
-  return <NearbyContext.Provider value={{ identity, connect, enable, disable, debugInject, sendFile, sendText, acceptOffer, declineOffer, cancelFile, sendInvite, acceptInvite: acceptNearbyInvite, declineInvite, block, unblock }}>{children}<NearbyTextInbox /></NearbyContext.Provider>;
+  return <NearbyContext.Provider value={{ identity, connect, enable, disable, sendFile, sendText, acceptOffer, declineOffer, cancelFile, sendInvite, acceptInvite: acceptNearbyInvite, declineInvite, block, unblock }}>{children}<NearbyTextInbox /></NearbyContext.Provider>;
 }
 
 function NearbyTextInbox() {

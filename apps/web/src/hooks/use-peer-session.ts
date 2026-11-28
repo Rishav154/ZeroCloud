@@ -56,6 +56,7 @@ export function usePeerSession(
   openPeerCount: number;
   joinWorkspace: () => void;
   leaveWorkspace: () => void;
+  retrySignal: () => void;
   sendChat: (text: string) => boolean;
   sendFile: (file: File, peerId: string | "all") => number;
   acceptTransfer: (peerId: string, transferId: number) => void;
@@ -353,7 +354,7 @@ export function usePeerSession(
         currentVersion: () => workspaceKeyring.currentVersion(workspaceId),
         get: (version) => workspaceKeyring.get(workspaceId, version),
         refresh: async () => {
-          if (process.env.NEXT_PUBLIC_DEBUG_BLOCK_KEYFETCH === "true") {
+          if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEV_TOOLS === "true" && process.env.NEXT_PUBLIC_DEBUG_BLOCK_KEYFETCH === "true") {
             throw new Error("Debug key fetch is blocked");
           }
           if (!accessToken || !user) throw new Error("Sign in again to refresh workspace keys");
@@ -657,6 +658,7 @@ export function usePeerSession(
     openPeerCount,
     joinWorkspace,
     leaveWorkspace,
+    retrySignal: signal.retry,
     sendChat,
     sendFile,
     acceptTransfer,

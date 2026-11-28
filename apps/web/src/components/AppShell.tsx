@@ -1,0 +1,58 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
+import { useAuthStore } from "../lib/auth/session";
+import { useNearbyStore } from "../lib/nearby/nearby-store";
+
+export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const user = useAuthStore((state) => state.user);
+  const nearbyCount = useNearbyStore((state) => Object.keys(state.peers).length);
+  const hydrate = useAuthStore((state) => state.hydrate);
+  const clearSession = useAuthStore((state) => state.clearSession);
+
+  useEffect(() => { hydrate(); }, [hydrate]);
+
+  const nearbyCurrent = pathname === "/" || pathname === "/nearby";
+  const workspacesCurrent = pathname === "/workspaces" || pathname.startsWith("/w/");
+
+  function signOut(): void {
+    clearSession();
+    router.push("/");
+  }
+
+  return (
+    <div className={`zc-app-shell${nearbyCurrent ? " zc-nearby-app" : ""}`}>
+      <header className="zc-topbar">
+        <Link className="zc-wordmark" href="/" aria-label="ZeroCloud home"><span className="zc-brand-mark" aria-hidden="true" /><span>zerocloud</span></Link>
+        <nav className="zc-main-nav" aria-label="Main navigation">
+          <Link href="/" aria-current={nearbyCurrent ? "page" : undefined}>Nearby</Link>
+          <Link href="/workspaces" aria-current={workspacesCurrent ? "page" : undefined}>Workspaces</Link>
+        </nav>
+        {!user && nearbyCurrent && <p className="zc-signin-prompt">Sign in to share and collaborate on workspace files. Nearby sharing stays direct and encrypted.</p>}
+        <div className="zc-topbar-end">
+          {nearbyCurrent && <span className="zc-mobile-nearby-status"><i />{nearbyCount} NEARBY</span>}
+          {user ? <details className="zc-account-menu">
+            <summary>{user.displayName ?? "Account"}</summary>
+            <div className="zc-account-popover">
+              <Link href="/settings/security">Security settings</Link>
+              <button type="button" onClick={signOut}>Sign out</button>
+              <Link href="/preflight">Diagnostics</Link>
+            </div>
+          </details> : <Link className="zc-sign-in" href="/login">Sign in</Link>}
+        </div>
+      </header>
+
+      <nav className="zc-bottom-nav" aria-label="Main navigation">
+        <Link href="/" aria-current={nearbyCurrent ? "page" : undefined}>Nearby</Link>
+        <Link href="/workspaces" aria-current={workspacesCurrent ? "page" : undefined}>Workspaces</Link>
+        <Link href={user ? "/settings/security" : "/login"}>You</Link>
+      </nav>
+
+      {children}
+    </div>
+  );
+}

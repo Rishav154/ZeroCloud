@@ -3,21 +3,17 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import QRCode from "qrcode";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { formatFingerprint } from "@zerocloud/shared";
 import { AuthGate } from "../../../components/auth/AuthGate";
-import WorkspacePeerPanel from "../../../components/workspaces/WorkspacePeerPanel";
-import FilesTab from "../../../components/workspaces/FilesTab";
+import WorkspacePeerPanel, { type WorkspaceMemberSummary } from "../../../components/workspaces/WorkspacePeerPanel";
+import FilesTab, { type FilesTabHandle, type WorkspaceFileStats } from "../../../components/workspaces/FilesTab";
 import { Button } from "../../../components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../../../components/ui/card";
+import { Dialog } from "../../../components/ui/dialog";
+import { ApiError, loadLocalIdentity, type LocalIdentity } from "../../../lib/auth/api";
 import { useAuthStore } from "../../../lib/auth/session";
 import { usePeerStore } from "../../../lib/peer-store";
+import { useSignalStore } from "../../../lib/signal-store";
 import {
   changeWorkspaceMemberRole,
   createWorkspaceInvite,
@@ -33,6 +29,11 @@ import {
 import { workspaceKeyring } from "../../../lib/workspaces/keyring";
 import { confirmWorkspaceMemberKeyPinUpdate, saveVerifiedFingerprint } from "../../../lib/identity/identityStore";
 
+type RemovalReview = {
+  memberName: string;
+  recipients: WorkspaceView["members"];
+};
+
 function WorkspaceDetail() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
@@ -46,14 +47,34 @@ function WorkspaceDetail() {
   const [qrData, setQrData] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [activeTab, setActiveTab] = useState<"members" | "peers" | "files">(
-    "members",
-  );
+  const [activeTab, setActiveTab] = useState<"files" | "members" | "chat">("files");
+  const [seenChatCount, setSeenChatCount] = useState(() => usePeerStore.getState().messages.length);
+  const [showInviteDialog, setShowInviteDialog] = useState(false);
+  const [showSecurityDialog, setShowSecurityDialog] = useState(false);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [droppedFiles, setDroppedFiles] = useState<File[] | null>(null);
+  const [fileStats, setFileStats] = useState<WorkspaceFileStats | null>(null);
+  const [securityIdentity, setSecurityIdentity] = useState<LocalIdentity | null>(null);
+  const [securityIdentityError, setSecurityIdentityError] = useState<string | null>(null);
+  const [securityCopied, setSecurityCopied] = useState(false);
+  const [removalReview, setRemovalReview] = useState<RemovalReview | null>(null);
+  const filesRef = useRef<FilesTabHandle>(null);
+  const resolveRemovalRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const retrySignalRef = useRef<(() => void) | null>(null);
   const peers = usePeerStore((state) => state.peers);
+  const isJoined = usePeerStore((state) => state.isJoined);
+  const activeWorkspaceId = usePeerStore((state) => state.activeWorkspaceId);
   const liveMembers = usePeerStore((state) => state.members);
+  const chatMessages = usePeerStore((state) => state.messages);
   const removedMemberIds = usePeerStore((state) => state.removedMemberIds);
   const setMembers = usePeerStore((state) => state.setMembers);
   const initializedMembersFor = useRef<string | null>(null);
+  const signalStatus = useSignalStore((state) => state.status);
+
+  useEffect(() => {
+    if (activeTab === "chat") setSeenChatCount(chatMessages.length);
+  }, [activeTab, chatMessages.length]);
 
   useEffect(() => {
     if (!workspace || initializedMembersFor.current === workspace.id) return;
@@ -69,18 +90,18 @@ function WorkspaceDetail() {
     }
   }, [liveMembers, user?.id, workspace]);
 
-  const visibleMembers = workspace
-    ? [
-        ...workspace.members
-          .filter((member) => !removedMemberIds[member.userId])
-          .map((member) => liveMembers[member.userId] ?? member),
-        ...Object.values(liveMembers).filter(
-          (member) =>
-            !workspace.members.some(
-              (entry) => entry.userId === member.userId,
-            ) && !removedMemberIds[member.userId],
-        ),
-      ]
+  const panelMembers: WorkspaceMemberSummary[] = workspace
+    ? workspace.members
+        .filter((member) => !removedMemberIds[member.userId])
+        .map((member) => {
+          const live = liveMembers[member.userId];
+          return {
+            ...member,
+            displayName: live?.displayName ?? member.displayName,
+            role: live?.role ?? member.role,
+            pinStatus: member.pinStatus === "pinned" ? "missing" : member.pinStatus,
+          };
+        })
     : [];
 
   const load = useCallback(async (): Promise<void> => {
@@ -140,7 +161,7 @@ function WorkspaceDetail() {
         await QRCode.toDataURL(result.link, {
           margin: 1,
           width: 180,
-          color: { dark: "#f4f4f5", light: "#09090b" },
+          color: { dark: "#eceee8", light: "#0f1110" },
         }),
       );
       setInvites((current) => [result.invite, ...current]);
@@ -210,16 +231,34 @@ function WorkspaceDetail() {
       await removeWorkspaceMember(token, user, workspace, userId, async (latest) => {
         const target = latest.members.find((member) => member.userId === userId);
         const recipients = latest.members.filter((member) => member.userId !== userId);
-        const summary = recipients.map((member) => `${member.displayName}: ${member.verified ? "Verified" : "Unverified"} · ${formatFingerprint(member.fingerprint)}`).join("\n");
-        if (!window.confirm(`Remove ${target?.displayName ?? "this member"} and rotate the key for these recipients?\n${summary}`)) return false;
-        return !recipients.some((member) => !member.verified) || window.confirm("One or more recipients are unverified. Compare each listed fingerprint through a trusted channel before proceeding.");
+        return new Promise<boolean>((resolve) => {
+          resolveRemovalRef.current = resolve;
+          setRemovalReview({ memberName: target?.displayName ?? "this member", recipients });
+        });
       });
       await load();
     } catch (caught) {
+      if (caught instanceof ApiError && caught.code === "ROTATION_CANCELLED") return;
       setError(
         caught instanceof Error ? caught.message : "Could not remove member",
       );
     }
+  }
+
+  function finishRemoval(confirmed: boolean): void {
+    const resolve = resolveRemovalRef.current;
+    resolveRemovalRef.current = null;
+    setRemovalReview(null);
+    resolve?.(confirmed);
+  }
+
+  function confirmRemoval(): void {
+    if (!removalReview) return;
+    if (
+      removalReview.recipients.some((member) => !member.verified) &&
+      !window.confirm("One or more recipients are unverified. Compare each listed fingerprint through a trusted channel before proceeding.")
+    ) return;
+    finishRemoval(true);
   }
 
   async function rotateKey(): Promise<void> {
@@ -267,275 +306,262 @@ function WorkspaceDetail() {
     }
   }
 
+  const registerRetry = useCallback((retry: () => void): void => {
+    retrySignalRef.current = retry;
+  }, []);
+
+  useEffect(() => {
+    if (!showSecurityDialog) return;
+    let active = true;
+    setSecurityIdentity(null);
+    setSecurityIdentityError(null);
+    void loadLocalIdentity()
+      .then((identity) => { if (active) setSecurityIdentity(identity); })
+      .catch(() => { if (active) setSecurityIdentityError("Could not load this browser’s identity."); });
+    return () => { active = false; };
+  }, [showSecurityDialog]);
+
+  useEffect(() => () => { resolveRemovalRef.current?.(false); }, []);
+
+  async function copySecurityFingerprint(): Promise<void> {
+    if (!securityIdentity) return;
+    try {
+      await navigator.clipboard.writeText(securityIdentity.fingerprint);
+      setSecurityCopied(true);
+      window.setTimeout(() => setSecurityCopied(false), 1500);
+    } catch {
+      setSecurityIdentityError("Could not copy the fingerprint.");
+    }
+  }
+
+  function captureDrop(event: DragEvent<HTMLElement>): void {
+    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+    event.preventDefault();
+    setDragging(true);
+  }
+
+  function dropFiles(event: DragEvent<HTMLElement>): void {
+    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+    event.preventDefault();
+    setDragging(false);
+    if (event.target instanceof Element && event.target.closest("[data-files-drop-zone]")) return;
+    if (workspace && (workspace.role === "owner" || workspace.role === "editor")) {
+      setDroppedFiles(Array.from(event.dataTransfer.files));
+    }
+  }
+
+  const onlineCount = panelMembers.filter((member) =>
+    member.userId === user?.id
+      ? isJoined && activeWorkspaceId === workspace?.id
+      : Object.values(peers).some((peer) => peer.userId === member.userId && peer.dataChannelState === "open" && peer.workspaceState === "verified"),
+  ).length;
+  const connectionLabel = signalStatus === "disconnected" ? "Offline" : isJoined ? "Connected" : "Connecting";
+
   return (
-    <main className="min-h-screen px-4 py-10">
-      <div className="mx-auto max-w-5xl">
-        <Link
-          className="text-sm text-violet-300 hover:text-violet-200"
-          href="/workspaces"
-        >
-          ← All workspaces
-        </Link>
-        {error && (
-          <p
-            role="alert"
-            className="mt-6 rounded-lg border border-rose-900 bg-rose-950/50 p-4 text-sm text-rose-200"
-          >
-            {error}
-          </p>
-        )}
-        {!workspace && !error && (
-          <p className="mt-6 text-sm text-zinc-400">Decrypting workspace…</p>
-        )}
-        {workspace && user && (
-          <>
-            <header className="my-7">
-              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-violet-300">
-                Workspace · {workspace.role}
-              </p>
-              <h1 className="mt-2 text-3xl font-semibold">{workspace.name}</h1>
-              <p className="mt-2 text-sm text-zinc-500">
-                Key version {workspace.currentKeyVersion}
-              </p>
-              <a href="/nearby" className="mt-2 inline-block text-sm text-violet-300">Nearby devices</a>
-              {workspace.needsRotation && (
-                <p role="status" className="mt-3 rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-200">
-                  A member left. Rotate the workspace key to protect new content from their old key.
-                </p>
-              )}
-              <div className="mt-4 flex gap-2">
-                {workspace.role === "owner" && <Button disabled={busy} onClick={() => void rotateKey()}>Rotate workspace key</Button>}
-                {workspace.role !== "owner" && <Button variant="outline" onClick={() => void leave()}>Leave workspace</Button>}
+    <main
+      className={"zc-page zc-workspace-page" + (dragging ? " is-dragging" : "")}
+      onDragOver={captureDrop}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+      onDrop={dropFiles}
+    >
+      <nav className="zc-workspace-breadcrumb" aria-label="Breadcrumb">
+        <Link href="/workspaces">WORKSPACES</Link><span>/</span><span>{workspace?.role.toUpperCase() ?? "WORKSPACE"}</span>
+      </nav>
+
+      {error && <p role="alert" className="zc-inline-error zc-workspace-error">{error}</p>}
+      {!workspace && !error && (
+        <section className="zc-workspace-skeleton" aria-label="Loading workspace" aria-busy="true">
+          <i /><i /><i /><i /><span />
+        </section>
+      )}
+
+      {workspace && user && (
+        <>
+          <header className="zc-workspace-heading">
+            <div className="zc-workspace-title">
+              <h1>{workspace.name}</h1>
+              <div className="zc-workspace-connection" aria-live="polite">
+                <span className={"zc-status-dot" + (connectionLabel === "Connected" ? " is-online" : "")} />
+                <span>{connectionLabel}</span>
+                {connectionLabel === "Offline" && <button type="button" onClick={() => retrySignalRef.current?.()}>Retry</button>}
               </div>
-            </header>
-            <nav
-              aria-label="Workspace sections"
-              className="mb-5 flex gap-2 border-b border-zinc-800"
-            >
-              {(
-                [
-                  ["members", "Members"],
-                  ["peers", "Peers & chat"],
-                  ["files", "Files"],
-                ] as const
-              ).map(([tab, label]) => (
-                <button
-                  key={tab}
-                  type="button"
-                  aria-current={activeTab === tab ? "page" : undefined}
-                  onClick={() => setActiveTab(tab)}
-                  className={`border-b-2 px-3 py-3 text-sm ${activeTab === tab ? "border-violet-400 text-violet-200" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-            {activeTab === "members" && (
-              <>
-                <Card className="border-zinc-800 bg-zinc-950">
-                  <CardHeader>
-                    <CardTitle>Members</CardTitle>
-                    <CardDescription>
-                      Workspace identities and live peer presence.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {visibleMembers.map((member) => {
-                      const pinStatus = workspace?.members.find((entry) => entry.userId === member.userId)?.pinStatus ?? "pinned";
-                      const online = Object.values(peers).filter(
-                        (peer) => peer.userId === member.userId,
-                      );
-                      const verified = online.some(
-                        (peer) =>
-                          peer.handshakeState === "secure" && peer.verified,
-                      );
-                      return (
-                        <div
-                          key={member.userId}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/60 px-4 py-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-medium">
-                              <span
-                                className={`mr-2 inline-block h-2 w-2 rounded-full ${online.length ? "bg-emerald-400" : "bg-zinc-600"}`}
-                              />
-                              {member.displayName}
-                              {member.userId === user?.id ? " (you)" : ""}
-                              {verified && (
-                                <span className="ml-2 rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] text-emerald-200">
-                                  Verified
-                                </span>
-                              )}
-                              <span className={`ml-2 rounded-full px-2 py-0.5 text-[10px] ${pinStatus === "match" ? "bg-emerald-950 text-emerald-200" : pinStatus === "mismatch" || pinStatus === "invalid" ? "bg-rose-950 text-rose-200" : "bg-amber-950 text-amber-200"}`}>
-                                {pinStatus === "match" ? "Pinned" : pinStatus === "mismatch" || pinStatus === "invalid" ? "Key changed" : "Unverified"}
-                              </span>
-                            </p>
-                            <p className="mt-1 break-all font-mono text-xs text-zinc-500">
-                              {formatFingerprint(member.fingerprint)}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-zinc-500">
-                              {online.length
-                                ? `${online.length} online`
-                                : "offline"}
-                            </span>
-                            {workspace.role === "owner" &&
-                            member.role !== "owner" ? (
-                              <>
-                                {pinStatus === "mismatch" && <Button variant="outline" className="px-2 py-1 text-xs" onClick={() => void updateMemberPin(member.userId)}>Review changed key</Button>}
-                                <select
-                                  aria-label={`Role for ${member.displayName}`}
-                                  value={member.role}
-                                  onChange={(event) =>
-                                    void changeRole(
-                                      member.userId,
-                                      event.target.value as "editor" | "viewer",
-                                    )
-                                  }
-                                  className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs"
-                                >
-                                  <option value="editor">Editor</option>
-                                  <option value="viewer">Viewer</option>
-                                </select>
-                                <Button
-                                  variant="outline"
-                                  className="px-2 py-1 text-xs"
-                                  onClick={() =>
-                                    void removeMember(member.userId)
-                                  }
-                                >
-                                  Remove and rotate key
-                                </Button>
-                              </>
-                            ) : (
-                              <span className="rounded-full border border-zinc-700 px-3 py-1 text-xs capitalize text-zinc-300">
-                                {member.role}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </CardContent>
-                </Card>
-                {workspace.role === "owner" && (
-                  <Card className="mt-5 border-zinc-800 bg-zinc-950">
-                    <CardHeader>
-                      <CardTitle>Invites</CardTitle>
-                      <CardDescription>
-                        The secret is held in the link fragment and is never
-                        sent to the server.
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className="space-y-4">
-                      <div className="flex flex-wrap gap-2">
-                        <select
-                          aria-label="Invite role"
-                          value={inviteRole}
-                          onChange={(event) =>
-                            setInviteRole(
-                              event.target.value as "editor" | "viewer",
-                            )
-                          }
-                          className="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm"
-                        >
-                          <option value="editor">Editor</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
-                        <select
-                          aria-label="Invite expiry"
-                          value={expiry}
-                          onChange={(event) =>
-                            setExpiry(event.target.value as "1h" | "24h" | "7d")
-                          }
-                          className="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm"
-                        >
-                          <option value="1h">1 hour</option>
-                          <option value="24h">24 hours</option>
-                          <option value="7d">7 days</option>
-                        </select>
-                        <Button
-                          disabled={busy}
-                          onClick={() => void makeInvite()}
-                        >
-                          {busy ? "Creating…" : "Create invite"}
-                        </Button>
-                      </div>
-                      {inviteLink && (
-                        <div className="flex flex-wrap items-center gap-4 rounded-lg border border-zinc-800 p-3">
-                          <div className="min-w-0 flex-1">
-                            <p className="break-all font-mono text-xs text-zinc-300">
-                              {inviteLink}
-                            </p>
-                            <Button
-                              variant="outline"
-                              className="mt-2 px-3 py-1 text-xs"
-                              onClick={() => void copyInviteLink()}
-                            >
-                              Copy invite link
-                            </Button>
-                          </div>
-                          {qrData && (
-                            <img
-                              alt="Invite QR code"
-                              src={qrData}
-                              width={180}
-                              height={180}
-                            />
-                          )}
-                        </div>
-                      )}
-                      {invites.map((invite) => (
-                        <div
-                          key={invite.inviteId}
-                          className="flex items-center justify-between rounded border border-zinc-800 px-3 py-2 text-xs"
-                        >
-                          <span className="font-mono">
-                            {invite.inviteId.slice(0, 8)} · {invite.role} ·
-                            expires{" "}
-                            {new Date(invite.expiresAt).toLocaleString()}
-                          </span>
-                          <Button
-                            variant="outline"
-                            className="px-2 py-1"
-                            onClick={() => void revoke(invite.inviteId)}
-                          >
-                            Revoke
-                          </Button>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                )}
-              </>
-            )}
-            <div className={`mt-5 ${activeTab === "peers" ? "" : "hidden"}`}>
-              <WorkspacePeerPanel
-                workspaceId={workspace.id}
-                role={workspace.role}
-              />
+              {connectionLabel === "Offline" && <p className="zc-offline-note">Offline. Changes will sync when you reconnect.</p>}
+              {workspace.needsRotation && <p role="status" className="zc-inline-attention">Key rotation needed to protect new content.</p>}
             </div>
-            {activeTab === "files" && (
+            <div className="zc-workspace-actions">
+              {workspace.role === "owner" && <Button variant="outline" onClick={() => setShowInviteDialog(true)}>Invite</Button>}
+              {(workspace.role === "owner" || workspace.role === "editor") && <Button onClick={() => filesRef.current?.openPicker()}>Add files</Button>}
+              <details className="zc-workspace-overflow">
+                <summary aria-label="Workspace options">More</summary>
+                <div className="zc-menu-content">
+                  <button type="button" onClick={() => setShowSecurityDialog(true)}>Security</button>
+                  {workspace.role === "owner" && <button type="button" disabled={busy} onClick={() => void rotateKey()}>Rotate key</button>}
+                  <button type="button" onClick={() => setShowDeleted((value) => !value)}>{showDeleted ? "Hide deleted" : "Show deleted"}</button>
+                  {workspace.role !== "owner" && <button type="button" className="is-danger" onClick={() => void leave()}>Leave workspace</button>}
+                </div>
+              </details>
+            </div>
+          </header>
+
+          <WorkspaceStats
+            stats={fileStats}
+            onlineCount={onlineCount}
+            memberCount={panelMembers.length}
+          />
+
+          <nav className="zc-workspace-segments" aria-label="Workspace sections">
+            {(["files", "members", "chat"] as const).map((section) => (
+              <button
+                key={section}
+                type="button"
+                aria-pressed={activeTab === section}
+                className={activeTab === section ? "is-active" : ""}
+                onClick={() => setActiveTab(section)}
+              >
+                {section === "files" ? "Files" : section === "members" ? "Members" : "Chat"}
+                {section === "chat" && activeTab !== "chat" && chatMessages.slice(seenChatCount).some((entry) => entry.direction === "received") && <span className="zc-unread-dot" aria-label="Unread messages" />}
+              </button>
+            ))}
+          </nav>
+
+          <div className={"zc-workspace-layout zc-show-" + activeTab}>
+            <section className="zc-workspace-files-column" aria-label="Workspace files">
               <FilesTab
+                ref={filesRef}
                 workspaceId={workspace.id}
                 role={workspace.role}
                 fingerprint={user.fingerprint}
                 displayName={user.displayName}
+                droppedFiles={droppedFiles}
+                onDropHandled={() => setDroppedFiles(null)}
+                onStatsChange={setFileStats}
+                showDeleted={showDeleted}
               />
-            )}
-            <p className="mt-5 rounded-lg border border-amber-900/70 bg-amber-950/30 p-4 text-sm text-amber-200">
-              Removed members keep files they already received but cannot decrypt anything new.
-            </p>
-            <div className="mt-5">
-              <Button variant="outline" onClick={() => void load()}>
-                Reload workspace
-              </Button>
-            </div>
-          </>
+            </section>
+            <WorkspacePeerPanel
+              workspaceId={workspace.id}
+              role={workspace.role}
+              userId={user.id}
+              members={panelMembers}
+              keyVersion={workspace.currentKeyVersion}
+              mobileSection={activeTab}
+              onChangeRole={(memberId, nextRole) => void changeRole(memberId, nextRole)}
+              onRemoveMember={(memberId) => void removeMember(memberId)}
+              onReviewKey={(memberId) => void updateMemberPin(memberId)}
+              onRetryReady={registerRetry}
+            />
+          </div>
+        </>
+      )}
+
+      {dragging && workspace && (workspace.role === "owner" || workspace.role === "editor") && (
+        <div className="zc-workspace-drop-overlay" aria-hidden="true">Drop files to add them to this workspace</div>
+      )}
+
+      <Dialog open={showInviteDialog} onClose={() => setShowInviteDialog(false)} title="Invite to workspace">
+        <p className="zc-dialog-copy">Invite links keep their secret in the URL fragment; it is never sent to the server.</p>
+        <div className="zc-invite-form">
+          <label>Role
+            <select aria-label="Invite role" value={inviteRole} onChange={(event) => setInviteRole(event.currentTarget.value as "editor" | "viewer")}>
+              <option value="editor">Editor</option><option value="viewer">Viewer</option>
+            </select>
+          </label>
+          <label>Expires
+            <select aria-label="Invite expiry" value={expiry} onChange={(event) => setExpiry(event.currentTarget.value as "1h" | "24h" | "7d")}>
+              <option value="1h">1 hour</option><option value="24h">24 hours</option><option value="7d">7 days</option>
+            </select>
+          </label>
+          <Button disabled={busy} onClick={() => void makeInvite()}>{busy ? "Creating…" : "Create invite"}</Button>
+        </div>
+        {inviteLink && (
+          <div className="zc-created-invite">
+            <div><p className="zc-mono zc-invite-link">{inviteLink}</p><Button variant="outline" onClick={() => void copyInviteLink()}>Copy link</Button></div>
+            {qrData && <img alt="Invite QR code" src={qrData} width={120} height={120} />}
+          </div>
         )}
-      </div>
+        <section className="zc-pending-invites" aria-label="Pending invites">
+          <h3>Pending invites</h3>
+          {invites.length === 0 ? <p className="zc-mono">No pending invites</p> : invites.map((invite) => (
+            <div key={invite.inviteId}>
+              <span>{invite.role.toUpperCase()} · expires {new Date(invite.expiresAt).toLocaleString()}</span>
+              <button type="button" onClick={() => void revoke(invite.inviteId)}>Revoke</button>
+            </div>
+          ))}
+        </section>
+      </Dialog>
+
+      <Dialog open={showSecurityDialog} onClose={() => setShowSecurityDialog(false)} title="Workspace security" className="zc-security-dialog">
+        <section className="zc-security-section">
+          <h3>My identity</h3>
+          {securityIdentity ? <>
+            <p>{securityIdentity.algorithm}</p>
+            <code className="zc-mono">{formatFingerprint(securityIdentity.fingerprint)}</code>
+            <Button variant="outline" onClick={() => void copySecurityFingerprint()}>{securityCopied ? "Copied" : "Copy fingerprint"}</Button>
+          </> : <p role={securityIdentityError ? "alert" : "status"}>{securityIdentityError ?? "Loading identity…"}</p>}
+        </section>
+        <section className="zc-security-section">
+          <h3>Key version</h3><p className="zc-mono">KEY v{workspace?.currentKeyVersion}</p>
+        </section>
+        <section className="zc-security-section">
+          <h3>Member fingerprints</h3>
+          {panelMembers.map((member) => <div className="zc-security-member" key={member.userId}><strong>{member.displayName} · {member.role}</strong><code className="zc-mono">{formatFingerprint(member.fingerprint)}</code><span className={member.verified ? "zc-verified-label" : "zc-mono"}>{member.verified ? "VERIFIED" : "UNVERIFIED"}</span></div>)}
+        </section>
+        <section className="zc-security-section">
+          <h3>Browser storage</h3>
+          {fileStats?.storage ? <>
+            <p>{formatSize(fileStats.storage.used)} of {formatSize(fileStats.storage.quota)} used</p>
+            <progress max={100} value={fileStats.storage.quota ? fileStats.storage.used / fileStats.storage.quota * 100 : 0} aria-label="Browser storage used" />
+            {fileStats.storage.quota > 0 && fileStats.storage.used / fileStats.storage.quota > 0.8 && <p className="zc-storage-warning">Browser storage is above 80%.</p>}
+          </> : <p>Storage usage is unavailable.</p>}
+        </section>
+      </Dialog>
+
+      <Dialog open={removalReview !== null} onClose={() => finishRemoval(false)} title={"Remove " + (removalReview?.memberName ?? "member") + "?"} className="zc-removal-dialog">
+        <p className="zc-removal-explanation">Removed members keep files they already received but cannot decrypt anything new.</p>
+        <p className="zc-dialog-copy">The workspace key will rotate for these remaining members:</p>
+        <div className="zc-removal-recipients">
+          {removalReview?.recipients.map((member) => <p key={member.userId}><strong>{member.displayName}</strong><span>{member.verified ? "VERIFIED" : "UNVERIFIED"}</span><code>{formatFingerprint(member.fingerprint)}</code></p>)}
+        </div>
+        <div className="zc-actions">
+          <Button variant="outline" onClick={() => finishRemoval(false)}>Cancel</Button>
+          <Button onClick={confirmRemoval}>Remove and rotate key</Button>
+        </div>
+      </Dialog>
     </main>
+  );
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function WorkspaceStats({ stats, onlineCount, memberCount }: {
+  stats: WorkspaceFileStats | null;
+  onlineCount: number;
+  memberCount: number;
+}) {
+  const changeCounts = stats?.changes ?? Array.from({ length: 7 }, () => 0);
+  const maxChanges = Math.max(1, ...changeCounts);
+  const percentSynced = stats?.syncTotal ? stats.syncedCount / stats.syncTotal * 100 : 0;
+  const changeTotal = changeCounts.reduce((sum, count) => sum + count, 0);
+  const syncSubline = stats?.pullingCount
+    ? `${stats.pullingCount} PULLING`
+    : stats?.waitingCount
+      ? `${stats.waitingCount} WAITING FOR A PEER`
+      : stats && stats.syncedCount === stats.syncTotal
+        ? "UP TO DATE"
+        : stats
+          ? `${Math.max(0, stats.syncTotal - stats.syncedCount)} NOT UP TO DATE`
+          : "LOADING";
+  return (
+    <section className="zc-workspace-stats" aria-label="Workspace overview">
+      <article><p className="zc-mono">FILES</p><strong>{stats ? stats.count : "—"}</strong><span className="zc-stat-subline">{stats ? formatSize(stats.localBytes).toUpperCase() + " ON THIS DEVICE" : "LOADING"}</span></article>
+      <article><p className="zc-mono">ONLINE</p><strong>{onlineCount}/{memberCount}</strong><span className="zc-stat-subline">MEMBERS CONNECTED</span></article>
+      <article><p className="zc-mono">SYNCED</p><strong>{stats ? stats.syncedCount + "/" + stats.syncTotal : "—"}</strong><div className="zc-stat-subline zc-sync-subline"><span>{syncSubline}</span><progress max={100} value={percentSynced} aria-label="Files synced" /></div></article>
+      <article className={changeTotal === 0 ? "is-no-changes" : ""}><p className="zc-mono">CHANGES · 7 DAYS</p><strong>{stats ? changeTotal : "—"}</strong><div className="zc-stat-subline zc-change-subline"><span>{changeTotal === 0 ? "NO CHANGES IN 7 DAYS" : "CHANGES IN 7 DAYS"}</span><div className="zc-change-bars" role="img" aria-label={"Changes across the last seven days: " + changeCounts.join(", ")}>{changeCounts.map((count, index) => <i className={index === changeCounts.length - 1 ? "is-today" : ""} style={{ height: Math.max(3, count / maxChanges * 28) + "px" }} key={index} />)}</div></div></article>
+    </section>
   );
 }
 

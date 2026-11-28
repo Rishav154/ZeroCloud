@@ -45,7 +45,6 @@ export class NearbyManager {
   sendControl(peerId: string, payload: NearbyControlPayload): boolean { const record = this.active.get(peerId); if (this.blocked.has(record?.peer.fingerprint ?? "") || record?.state !== "secure" || !record.secureChannel) return false; record.secureChannel.sendNearbyControl(payload); return true; }
   sendText(peerId: string, text: string): boolean { const record = this.active.get(peerId); if (!record || new TextEncoder().encode(text).byteLength > 4096) return false; record.textTimes = record.textTimes.filter((time) => Date.now() - time < 60_000); if (record.textTimes.length >= 10) return false; const parsed = nearbyTextPayloadSchema.safeParse({ type: "nearby-text", id: crypto.randomUUID(), text }); if (!parsed.success || !this.sendControl(peerId, parsed.data)) return false; record.textTimes.push(Date.now()); return true; }
   takeInvite(inviteId: string): Extract<NearbyControlPayload, { type: "workspace-invite" }> | null { const payload = this.invitePayloads.get(inviteId) ?? null; this.invitePayloads.delete(inviteId); return payload; }
-  debugInject(peerId: string, type: "sync" | "manifest"): void { const channel = this.active.get(peerId)?.channel; if (channel?.readyState === "open") channel.send(JSON.stringify({ type })); }
   connect(peerId: string): void {
     if (!this.enabled) return;
     const peer = this.peers.get(peerId); if (!peer || this.blocked.has(peer.fingerprint)) return;

@@ -292,7 +292,7 @@ export class WorkspaceHub {
     const identity = result.rows[0];
     if (!identity) { this.removeNearby(state); return; }
     const peer: NearbyPeer = { peerId, alias, fingerprint: identity.fingerprint, keyAlg: identity.key_alg };
-    const peers = [...group.values()].map((entry) => entry.nearby).filter((entry): entry is NearbyPeer => entry !== null);
+    const peers = [...group.values()].filter((entry) => entry !== state).map((entry) => entry.nearby).filter((entry): entry is NearbyPeer => entry !== null);
     state.nearby = peer; state.nearbyGroup = groupKey; group.set(peerId, state);
     this.send(state.socket, { type: "nearby-peers", peers });
     this.send(state.socket, { type: "nearby-group-info", groupId: groupKey.slice(0, 6) });

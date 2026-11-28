@@ -122,7 +122,7 @@ export default function PreflightPage() {
                       <span className={`h-2.5 w-2.5 rounded-full ${statusColor(check.status)}`} />
                       <h2 className="font-medium">{check.title}</h2>
                     </div>
-                    <p className="mt-1 break-words pl-5 text-sm text-zinc-400">{check.detail}</p>
+                    <p aria-live="polite" className="mt-1 break-words pl-5 text-sm text-zinc-400">{check.detail}</p>
                   </div>
                   <Button variant="outline" disabled={running.has(id)} onClick={() => void runCheck(id)}>
                     {running.has(id) ? "Checking…" : "Re-run"}

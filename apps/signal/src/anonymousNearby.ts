@@ -89,7 +89,7 @@ export function attachAnonymousNearby(server: Server, config: AnonymousNearbyCon
         if (group.size >= groupCap) { send(socket, { type: "error", code: "GROUP_FULL", message: "Nearby group is full" }); return; }
         const peer: Peer = { peerId: enabled.data.peerId, alias: enabled.data.alias, fingerprint, keyAlg: enabled.data.keyAlg };
         state.peer = peer; state.group = key; group.set(peer.peerId, state); clearTimeout(authTimer);
-        send(socket, { type: "nearby-peers", peers: [...group.values()].flatMap((entry) => entry.peer ? [entry.peer] : []) });
+        send(socket, { type: "nearby-peers", peers: [...group.values()].filter((entry) => entry !== state).flatMap((entry) => entry.peer ? [entry.peer] : []) });
         send(socket, { type: "nearby-group-info", groupId: key.slice(0, 6) });
         for (const other of group.values()) if (other !== state) send(other.socket, { type: "nearby-peer-joined", peer });
         return;

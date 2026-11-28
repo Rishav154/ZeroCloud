@@ -247,6 +247,8 @@ The nonce-based Content Security Policy is produced by the Next.js proxy from th
 
 ## Anonymous Nearby discovery
 
+See the [interface guide](docs/INTERFACE.md) for the Nearby and workspace layouts, responsive behavior, status labels, and sync count definition.
+
 `/` is the Nearby front door for signed-in and logged-out visitors. `/nearby` redirects to `/`. Opening the screen opts the tab into visible presence. The browser sends a best-effort disable and closes its anonymous socket on route exit or `pagehide`; server close detection is authoritative. Backgrounding and network changes reconnect and publish a fresh peer ID when visibility remains enabled.
 
 Nearby uses a dedicated unauthenticated `/ws/nearby` WebSocket endpoint. Its module owns in-memory groups and signaling state and imports no database, authentication, or workspace code. The authenticated `/ws` handles workspace and account signaling; the anonymous channel cannot reach those handlers. No Nearby presence, text, or transfer metadata is written to PostgreSQL. Health exposes only anonymous socket, enabled-peer, and group counts.

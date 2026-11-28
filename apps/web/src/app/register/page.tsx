@@ -20,10 +20,6 @@ import {
 import { useAuthStore } from "../../lib/auth/session";
 import { getPostAuthPath } from "../../lib/auth/returnPath";
 
-function fullFingerprint(fingerprint: string): string {
-  return fingerprint.match(/.{1,4}/g)?.join(" ") ?? fingerprint;
-}
-
 export default function RegisterPage() {
   const router = useRouter();
   const setSession = useAuthStore((state) => state.setSession);
@@ -77,7 +73,7 @@ export default function RegisterPage() {
 
   return (
     <main className="min-h-screen px-4 py-12">
-      <Card className="mx-auto max-w-xl border-zinc-800 bg-zinc-950">
+      <Card className="mx-auto max-w-md border-zinc-800 bg-zinc-950">
         <CardHeader>
           <CardTitle>Create a ZeroCloud account</CardTitle>
           <CardDescription>
@@ -86,30 +82,16 @@ export default function RegisterPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="mb-6 rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 text-sm">
-            <p className="text-zinc-400">This browser identity</p>
-            {identity ? (
-              <>
-                <p className="mt-1 font-medium">{identity.algorithm}</p>
-                <p className="mt-2 break-all font-mono text-xs text-violet-200">
-                {fullFingerprint(identity.fingerprint)}
-                </p>
-              </>
-            ) : (
-              <p className="mt-1 text-rose-300">
-                {identityError ?? "Preparing identity…"}
-              </p>
-            )}
-          </div>
-          <p className="mb-5 text-sm text-amber-200">
-            Clearing site data or resetting this identity permanently locks this
-            account out of its workspaces. There is no recovery in this phase.
+          {!identity && !identityError && <p role="status" className="mb-4 text-sm text-zinc-400">Preparing this browser’s identity…</p>}
+          {identityError && <p role="alert" className="mb-4 text-sm text-rose-300">{identityError}</p>}
+          <p className="mb-5 text-sm text-zinc-400">
+            This identity has no recovery yet. <Link href="/settings/security" className="text-violet-300 hover:text-violet-200">Security settings</Link>
           </p>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block text-sm text-zinc-300">
               Display name
               <input
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+                className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
                 name="displayName"
                 autoComplete="name"
                 required
@@ -119,7 +101,7 @@ export default function RegisterPage() {
             <label className="block text-sm text-zinc-300">
               Email
               <input
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+                className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
                 name="email"
                 type="email"
                 autoComplete="email"
@@ -130,7 +112,7 @@ export default function RegisterPage() {
             <label className="block text-sm text-zinc-300">
               Password (at least 10 characters)
               <input
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+                className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
                 name="password"
                 type="password"
                 autoComplete="new-password"

@@ -3,47 +3,55 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Button } from "../../components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../../components/ui/card";
 import { AuthGate } from "../../components/auth/AuthGate";
+import { Button } from "../../components/ui/button";
+import { Dialog } from "../../components/ui/dialog";
 import { useAuthStore } from "../../lib/auth/session";
-import {
-  createWorkspace,
-  listWorkspaces,
-  type WorkspaceView,
-} from "../../lib/workspaces/api";
+import { readLibrary } from "../../lib/store/fileLibraryDb";
+import { createWorkspace, listWorkspaces, type WorkspaceView } from "../../lib/workspaces/api";
+
+type LocalFiles = { count: number; bytes: number };
 
 function WorkspaceList() {
   const router = useRouter();
   const accessToken = useAuthStore((state) => state.accessToken);
   const user = useAuthStore((state) => state.user);
-  const clearSession = useAuthStore((state) => state.clearSession);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
+  const [localFiles, setLocalFiles] = useState<Record<string, LocalFiles>>({});
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [showCreate, setShowCreate] = useState(false);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!accessToken || !user) return;
+    setLoading(true);
     try {
-      setWorkspaces(await listWorkspaces(accessToken, user));
+      const next = await listWorkspaces(accessToken, user);
+      setWorkspaces(next);
       setError(null);
+      const snapshots = await Promise.all(next.map(async (workspace) => {
+        try {
+          const library = await readLibrary(workspace.id);
+          const live = library.items.filter((item) => !item.entry.deleted);
+          return [workspace.id, {
+            count: live.length,
+            bytes: live.reduce((sum, item) => sum + (item.status === "present" ? item.entry.size : 0), 0),
+          }] as const;
+        } catch {
+          return [workspace.id, { count: 0, bytes: 0 }] as const;
+        }
+      }));
+      setLocalFiles(Object.fromEntries(snapshots));
     } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Could not load workspaces",
-      );
+      setError(caught instanceof Error ? caught.message : "Could not load workspaces");
+    } finally {
+      setLoading(false);
     }
   }, [accessToken, user]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -52,108 +60,65 @@ function WorkspaceList() {
     setError(null);
     try {
       const id = await createWorkspace(accessToken, user, name.trim());
+      setShowCreate(false);
       router.push(`/w/${id}`);
     } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Could not create workspace",
-      );
+      setError(caught instanceof Error ? caught.message : "Could not create workspace");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main className="min-h-screen px-4 py-10">
-      <div className="mx-auto max-w-4xl">
-        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-violet-300">
-              ZeroCloud · Workspaces
-            </p>
-            <h1 className="mt-2 text-3xl font-semibold">Your workspaces</h1>
-            <p className="mt-2 text-sm text-zinc-400">
-              Signed in as {user?.displayName} · {user?.email}
-            </p>
+    <main className="zc-page zc-workspaces-page">
+      <header className="zc-page-heading zc-workspaces-heading">
+        <div>
+          <p className="zc-eyebrow zc-mono">WORKSPACES</p>
+          <h1>Your workspaces</h1>
+        </div>
+        <Button onClick={() => setShowCreate(true)}>New workspace</Button>
+      </header>
+
+      {error && !showCreate && <p role="alert" className="zc-inline-error">{error}</p>}
+      <section className="zc-workspace-list" aria-label="Workspace list" aria-busy={loading}>
+        {loading && Array.from({ length: 3 }, (_, index) => <div className="zc-workspace-list-skeleton" key={index} aria-hidden="true"><i /><span /><b /></div>)}
+        {!loading && workspaces.length === 0 && (
+          <div className="zc-workspaces-empty">
+            <p>No workspaces yet. Create one to share files with your team.</p>
+            <Button onClick={() => setShowCreate(true)}>New workspace</Button>
           </div>
-          <div className="flex items-center gap-3">
-            <Link href="/nearby" className="text-sm text-violet-300 hover:text-white">Nearby</Link>
-            <Link href="/" className="text-sm text-zinc-400 hover:text-white">
-              My workspaces
+        )}
+        {!loading && workspaces.map((workspace) => {
+          const files = localFiles[workspace.id] ?? { count: 0, bytes: 0 };
+          return (
+            <Link className="zc-workspace-list-row" key={workspace.id} href={`/w/${workspace.id}`}>
+              <div className="zc-workspace-list-name"><h2>{workspace.name}</h2><span className="zc-mono">{workspace.role.toUpperCase()}</span></div>
+              <div className="zc-workspace-list-meta"><span>{workspace.members.length} {workspace.members.length === 1 ? "member" : "members"}</span><span>{files.count} {files.count === 1 ? "file" : "files"} on this device</span><span>{formatSize(files.bytes)}</span></div>
+              <span className="zc-workspace-row-arrow" aria-hidden="true">→</span>
             </Link>
-            <Button variant="outline" onClick={clearSession}>
-              Sign out
-            </Button>
-          </div>
-        </header>
-        <Card className="mb-6 border-zinc-800 bg-zinc-950">
-          <CardHeader>
-            <CardTitle>Create workspace</CardTitle>
-            <CardDescription>
-              The name and workspace key are encrypted in your browser before
-              the server receives them.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form
-              className="flex flex-col gap-3 sm:flex-row"
-              onSubmit={(event) => void submit(event)}
-            >
-              <input
-                className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
-                aria-label="Workspace name"
-                placeholder="Workspace name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                maxLength={120}
-                required
-              />
-              <Button type="submit" disabled={busy || !name.trim()}>
-                {busy ? "Creating…" : "Create workspace"}
-              </Button>
-            </form>
-            {error && (
-              <p role="alert" className="mt-3 text-sm text-rose-300">
-                {error}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-        <section className="space-y-3" aria-label="Workspace list">
-          {workspaces.length === 0 && !error && (
-            <p className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-sm text-zinc-500">
-              No workspaces yet. Create one above.
-            </p>
-          )}
-          {workspaces.map((workspace) => (
-            <Link
-              key={workspace.id}
-              href={`/w/${workspace.id}`}
-              className="block rounded-xl border border-zinc-800 bg-zinc-950 px-5 py-4 transition hover:border-violet-700"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="font-medium">{workspace.name}</h2>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    {workspace.members.length} member
-                    {workspace.members.length === 1 ? "" : "s"}
-                  </p>
-                </div>
-                <span className="rounded-full border border-zinc-700 px-3 py-1 text-xs capitalize text-zinc-300">
-                  {workspace.role}
-                </span>
-              </div>
-            </Link>
-          ))}
-        </section>
-      </div>
+          );
+        })}
+      </section>
+
+      <Dialog open={showCreate} onClose={() => setShowCreate(false)} title="New workspace">
+        <form className="zc-create-workspace-form" onSubmit={(event) => void submit(event)}>
+          <p>Workspace names are encrypted in your browser before the server receives them.</p>
+          <label htmlFor="workspace-name">Workspace name</label>
+          <input id="workspace-name" autoFocus value={name} onChange={(event) => setName(event.currentTarget.value)} maxLength={120} required />
+          {error && <p role="alert" className="zc-inline-error">{error}</p>}
+          <div className="zc-actions"><Button type="button" variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button><Button type="submit" disabled={busy || !name.trim()}>{busy ? "Creating…" : "Create workspace"}</Button></div>
+        </form>
+      </Dialog>
     </main>
   );
 }
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function WorkspacesPage() {
-  return (
-    <AuthGate>
-      <WorkspaceList />
-    </AuthGate>
-  );
+  return <AuthGate><WorkspaceList /></AuthGate>;
 }

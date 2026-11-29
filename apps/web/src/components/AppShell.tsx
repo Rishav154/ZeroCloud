@@ -18,6 +18,20 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
 
   useEffect(() => { hydrate(); }, [hydrate]);
 
+  useEffect(() => {
+    const closeMenusOnOutsidePointer = (event: PointerEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      document.querySelectorAll<HTMLDetailsElement>(
+        "details.zc-account-menu[open], details.zc-workspace-overflow[open], details.zc-file-menu[open], details.zc-member-menu[open], details.zc-menu[open]",
+      ).forEach((menu) => {
+        if (!menu.contains(target)) menu.open = false;
+      });
+    };
+    document.addEventListener("pointerdown", closeMenusOnOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", closeMenusOnOutsidePointer, true);
+  }, []);
+
   const nearbyCurrent = pathname === "/" || pathname === "/nearby";
   const workspacesCurrent = pathname === "/workspaces" || pathname.startsWith("/w/");
 

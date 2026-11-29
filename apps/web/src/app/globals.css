@@ -128,6 +128,10 @@ button:active { transform: scale(.98); }
 .zc-text-send label { flex: 1; color: var(--zc-secondary); font-size: 10px; }
 .zc-text-send input { width: 100%; min-height: 40px; padding: 6px; color: var(--zc-text); background: #0f1110; border: 1px solid var(--zc-border); border-radius: 6px; }
 .zc-text-send button { align-self: end; min-height: 40px; padding: 0 9px; border: 0; border-radius: 6px; background: var(--zc-accent); color: white; }
+.zc-dialog .zc-text-send { position: static; z-index: auto; width: 100%; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.zc-dialog .zc-text-send label { min-width: 0; display: grid; gap: 6px; color: var(--zc-secondary); font-size: 12px; }
+.zc-dialog .zc-text-send input { min-width: 0; min-height: 44px; font-size: 14px; }
+.zc-dialog .zc-text-send button { min-height: 44px; padding: 0 14px; color: var(--zc-accent-text); white-space: nowrap; }
 .zc-error-copy { font-size: 10px; color: var(--zc-error); }
 .zc-device-grid { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; justify-items: center; gap: 4px; padding: 4px; }
 .zc-device-grid .zc-device { position: relative; left: auto !important; top: auto !important; transform: none; }
@@ -598,10 +602,10 @@ progress { accent-color: var(--zc-accent); }
   .zc-files-card-header p { font-size: 8px; }
   .zc-file-row { height: 56px; min-height: 56px; grid-template-columns: 32px minmax(0, 1fr) 42px; grid-template-rows: 32px 24px; gap: 0 8px; padding: 0; }
   .zc-file-type { grid-column: 1; grid-row: 1 / span 2; width: 32px; height: 32px; font-size: 8px; }
-  .zc-file-main { grid-column: 2; grid-row: 1; }
+  .zc-file-main { grid-column: 2; grid-row: 1; justify-self: stretch; align-self: center; text-align: left; }
   .zc-file-main strong { font-size: 12px; }
   .zc-file-main p { font-size: 8px; }
-  .zc-file-status { grid-column: 2; grid-row: 2; font-size: 8px; }
+  .zc-file-status { grid-column: 2; grid-row: 2; justify-self: start; align-items: flex-start; font-size: 8px; }
   .zc-file-status progress { max-width: 170px; }
   .zc-file-menu { grid-column: 3; grid-row: 1 / span 2; }
   .zc-file-menu > summary, .zc-member-menu > summary { min-width: 42px; min-height: 42px; opacity: 1; }
@@ -614,7 +618,15 @@ progress { accent-color: var(--zc-accent); }
   .zc-chat-log { min-height: 0; max-height: none; }
   .zc-invite-form { grid-template-columns: 1fr 1fr; }
   .zc-invite-form button { grid-column: 1 / -1; }
-  .zc-dialog { max-height: 88dvh; border-radius: 16px 16px 0 0; margin: auto 0 0; }
+  .zc-dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 32px - env(safe-area-inset-bottom)); border-radius: 16px; margin: auto; }
+  .zc-dialog-body { padding: 16px; }
+  .zc-workspace-heading { position: relative; z-index: 30; }
+  .zc-workspace-overflow, .zc-file-menu, .zc-member-menu { z-index: 40; }
+  .zc-files-card, .zc-members-card { position: relative; z-index: 20; overflow: visible; }
+  .zc-workspace-overflow > .zc-menu-content { position: fixed; top: var(--zc-menu-top, 120px); right: var(--zc-menu-right, 12px); bottom: auto; left: auto; z-index: 41; display: grid; width: min(220px, calc(100vw - 24px)); height: auto; max-height: calc(100dvh - 100px); overflow: auto; }
+  .zc-member-menu > .zc-menu-content { position: absolute; z-index: 41; display: grid; height: auto; max-height: calc(100dvh - 100px); overflow: auto; }
+  .zc-file-menu-content { top: auto; bottom: calc(100% + 4px); z-index: 41; max-height: calc(100dvh - 100px); overflow: auto; }
+  .zc-member-menu > .zc-menu-content { top: auto; bottom: calc(100% + 4px); }
   .zc-removal-recipients p { grid-template-columns: minmax(0, 1fr) auto; }
   .zc-workspaces-page { padding: 22px 15px 90px; }
   .zc-workspaces-heading { align-items: center; }
@@ -714,7 +726,7 @@ html:has(.zc-nearby-app), body:has(.zc-nearby-app) { width: 100%; height: 100%; 
 
 @media (max-width: 700px) {
 .zc-nearby-app { height: 100dvh; min-height: 100dvh; padding-bottom: 0; }
-  .zc-nearby-app .zc-topbar { height: 64px; padding: 0 20px; gap: 8px; border: 0; background: transparent; }
+  .zc-nearby-app .zc-topbar { height: 64px; padding: 0 clamp(14px, 5vw, 20px); gap: 8px; border: 0; background: transparent; }
   .zc-nearby-app .zc-wordmark { display: inline-flex; gap: 8px; font-size: 17px; }
   .zc-nearby-app .zc-brand-mark { width: 9px; height: 9px; flex-basis: 9px; }
   .zc-nearby-app .zc-main-nav, .zc-nearby-app .zc-account-menu { display: none; }
@@ -725,17 +737,17 @@ html:has(.zc-nearby-app), body:has(.zc-nearby-app) { width: 100%; height: 100%; 
   .zc-nearby { height: 100dvh; min-height: 100dvh; padding: 0; }
   .zc-nearby .zc-presence-stage { height: 100%; min-height: 0; }
   .zc-nearby .zc-you { left: 50%; top: calc(43% + 8px); }
-  .zc-nearby .zc-you-rings { top: 42px; width: min(82vw, 360px); height: min(82vw, 360px); }
-  .zc-nearby .zc-you-avatar { width: 90px; height: 90px; }
-  .zc-nearby .zc-you-avatar .zc-identity-glyph { width: 28px; height: 28px; }
+  .zc-nearby .zc-you-rings { top: 38px; width: min(68vw, 280px); height: min(68vw, 280px); }
+  .zc-nearby .zc-you-avatar { width: 78px; height: 78px; }
+  .zc-nearby .zc-you-avatar .zc-identity-glyph { width: 24px; height: 24px; }
   .zc-nearby .zc-alias-label { margin-top: 12px; }
   .zc-nearby .zc-alias-label input { width: 180px; max-width: 48vw; font-size: 17px; }
   .zc-nearby .zc-alias-label .zc-text-button { display: none; }
-  .zc-nearby .zc-nearby-alias { bottom: 82px; gap: 7px; padding: 6px 7px 6px 11px; }
+  .zc-nearby .zc-nearby-alias { bottom: calc(68px + env(safe-area-inset-bottom) + 10px); max-width: calc(100vw - 24px); gap: 6px; padding: 6px 7px 6px 10px; }
   .zc-nearby .zc-nearby-alias-title { font-size: 8px; }
-  .zc-nearby .zc-nearby-alias input { width: clamp(94px, 34vw, 150px); max-width: 38vw; font-size: 14px; }
-  .zc-nearby .zc-nearby-alias-change { min-height: 28px; padding: 0 9px; font-size: 9px; }
-  .zc-drop-hint { right: 14px; bottom: 82px; gap: 7px; }
+  .zc-nearby .zc-nearby-alias input { width: clamp(72px, 30vw, 132px); max-width: none; font-size: 14px; }
+  .zc-nearby .zc-nearby-alias-change { min-height: 28px; padding: 0 8px; font-size: 9px; }
+  .zc-drop-hint { right: 14px; bottom: calc(126px + env(safe-area-inset-bottom)); max-width: calc(100vw - 28px); gap: 7px; }
   .zc-drop-hint > span { width: 27px; height: 27px; font-size: 15px; }
   .zc-drop-hint strong { font-size: 8px; }
   .zc-drop-hint small { font-size: 9px; }
@@ -746,15 +758,20 @@ html:has(.zc-nearby-app), body:has(.zc-nearby-app) { width: 100%; height: 100%; 
   .zc-drawer-qr { width: 108px; height: 108px; border-radius: 10px; }
   .zc-nearby .zc-presence-caption { font-size: 9px; }
   .zc-nearby .zc-device-orbit, .zc-nearby .zc-device-grid { position: absolute; inset: 64px 0 68px; width: auto; display: block; padding: 0; }
-  .zc-nearby .zc-device { left: var(--zc-device-mobile-x); top: var(--zc-device-mobile-y); width: 132px; min-height: 0; translate: -50% -50%; transform: none; border: 0; border-radius: 0; background: transparent; }
+  .zc-nearby .zc-device { left: clamp(76px, var(--zc-device-mobile-x), calc(100% - 76px)); top: var(--zc-device-mobile-y); width: 132px; min-height: 0; translate: -50% -50%; transform: none; border: 0; border-radius: 0; background: transparent; }
+  .zc-nearby .zc-device[data-peer-count="1"][data-peer-index="0"], .zc-nearby .zc-device[data-peer-count="2"][data-peer-index="0"], .zc-nearby .zc-device[data-peer-count="3"][data-peer-index="0"] { left: clamp(76px, 18%, calc(100% - 76px)) !important; top: 24% !important; }
+  .zc-nearby .zc-device[data-peer-count="2"][data-peer-index="1"], .zc-nearby .zc-device[data-peer-count="3"][data-peer-index="1"] { left: clamp(76px, 82%, calc(100% - 76px)) !important; top: 25% !important; }
+  .zc-nearby .zc-device[data-peer-count="3"][data-peer-index="2"] { left: 50% !important; top: 76% !important; }
   .zc-nearby .zc-device-main { min-height: 142px; padding: 3px; gap: 8px; }
   .zc-nearby .zc-device-avatar { width: 54px; height: 54px; }
   .zc-nearby .zc-device-avatar .zc-identity-glyph { width: 21px; height: 21px; }
   .zc-nearby .zc-device-name { max-width: 126px; font-size: 14px; }
   .zc-nearby .zc-device-status { gap: 4px; font-size: 8px; }
   .zc-nearby .zc-device-status i { width: 5px; height: 5px; }
-  .zc-nearby .zc-device-menu { right: -2px; top: 0; }
-  .zc-nearby .zc-device-menu > summary { min-width: 36px; min-height: 36px; opacity: 0; }
+  .zc-nearby .zc-device-menu { position: absolute; right: 0; top: 0; z-index: 80; pointer-events: auto; }
+  .zc-nearby .zc-device-menu > summary { position: relative; z-index: 82; width: 44px; min-width: 44px; min-height: 44px; opacity: 1; touch-action: manipulation; }
+  .zc-nearby .zc-device-menu > .zc-menu-content { position: absolute; top: calc(100% + 4px); right: auto; bottom: auto; left: 0; z-index: 83; width: min(220px, calc(100vw - 24px)); max-height: min(58dvh, 440px); overflow: auto; touch-action: pan-y; }
+  .zc-nearby .zc-device[data-peer-index="1"] .zc-device-menu > .zc-menu-content { right: 0; left: auto; }
   .zc-nearby .zc-nearby-note { top: 112px; width: calc(100% - 24px); padding: 4px 7px; font-size: 8px; }
   .zc-nearby-network-status { display: none; }
   .zc-nearby .zc-incoming-list { right: 14px; bottom: 148px; width: calc(100vw - 28px); gap: 7px; }

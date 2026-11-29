@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
+import { Dialog } from "../components/ui/dialog";
 import { TransferProgress } from "../components/DynamicVisuals";
 import { IdentityGlyph } from "../components/IdentityGlyph";
 import { useNearby } from "../components/nearby/NearbyProvider";
@@ -20,7 +21,7 @@ function Glyph({ seed, size = "large" }: { seed: string; size?: "small" | "large
 
 function deviceOffsets(index: number, count: number): { desktop: [number, number]; mobile: [number, number] } {
   const desktopThree: Array<[number, number]> = [[29, 42], [71, 42], [44, 86]];
-  const mobileThree: Array<[number, number]> = [[18, 27], [82, 34], [50, 72]];
+  const mobileThree: Array<[number, number]> = [[18, 24], [82, 25], [50, 76]];
   if (count <= 3) {
     return {
       desktop: desktopThree[index] ?? [50, 50],
@@ -30,7 +31,7 @@ function deviceOffsets(index: number, count: number): { desktop: [number, number
   const angle = -Math.PI / 2 + (index / count) * Math.PI * 2;
   return {
     desktop: [50 + Math.cos(angle) * 38, 50 + Math.sin(angle) * 40],
-    mobile: [50 + Math.cos(angle) * 39, 50 + Math.sin(angle) * 36],
+    mobile: [50 + Math.cos(angle) * 32, 50 + Math.sin(angle) * 18],
   };
 }
 
@@ -67,7 +68,6 @@ export default function NearbyPage() {
   const inviteStatuses = useNearbyStore((state) => state.inviteStatuses);
   const blocked = useNearbyStore((state) => state.blocked);
   const identity = nearby.identity;
-  const [verified, setVerified] = useState<Set<string>>(new Set());
   const [alias, setAlias] = useState("Amber Acorn");
   const [aliasReady, setAliasReady] = useState(false);
   const autoStartNearby = useRef(false);
@@ -82,6 +82,7 @@ export default function NearbyPage() {
   const [tabActive, setTabActive] = useState(true);
   const [textTarget, setTextTarget] = useState<string | null>(null);
   const [textValue, setTextValue] = useState("");
+  const [textPending, setTextPending] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const targetPeer = useRef<string | null>(null);
 
@@ -92,6 +93,15 @@ export default function NearbyPage() {
     updateVisibility();
     return () => document.removeEventListener("visibilitychange", updateVisibility);
   }, []);
+  useEffect(() => {
+    if (!textTarget || !textPending || peersById[textTarget]?.state !== "secure") return;
+    const sent = Boolean(textValue.trim() && nearby.sendText(textTarget, textValue.trim()));
+    setTextPending(false);
+    if (sent) {
+      setTextValue("");
+      setTextTarget(null);
+    }
+  }, [nearby, peersById, textPending, textTarget, textValue]);
   useEffect(() => {
     const closeMenusOutside = (event: PointerEvent): void => {
       const target = event.target;
@@ -154,7 +164,7 @@ export default function NearbyPage() {
   async function invitePeer(peerId: string): Promise<void> {
     const workspace = ownedWorkspaces.find((item) => item.id === workspaceId);
     if (!workspace) return;
-    if (requiresUnverifiedInviteConfirmation(verified.has(peerId)) && !window.confirm("This peer is unverified. Continue only if you trust the fingerprint shown in Security.")) return;
+    if (requiresUnverifiedInviteConfirmation(false) && !window.confirm("This peer is unverified. Continue only if you trust the fingerprint shown in Security.")) return;
     if (!window.confirm(`The workspace name “${workspace.name}” will be revealed to this peer. Send the invite?`)) return;
     await nearby.sendInvite(peerId, workspace, inviteRole, inviteExpiry);
   }
@@ -163,7 +173,14 @@ export default function NearbyPage() {
     catch (error) { window.alert(error instanceof Error ? error.message : "Could not accept nearby invite"); }
   }
   function sendText(peerId: string): void {
-    if (textValue.trim() && nearby.sendText(peerId, textValue.trim())) { setTextValue(""); setTextTarget(null); }
+    const message = textValue.trim();
+    if (!message) return;
+    if (peersById[peerId]?.state !== "secure") {
+      setTextPending(true);
+      nearby.connect(peerId);
+      return;
+    }
+    if (nearby.sendText(peerId, message)) { setTextValue(""); setTextPending(false); setTextTarget(null); }
   }
 
   const onPageDragOver = (event: DragEvent<HTMLElement>): void => { event.preventDefault(); setDragging(true); };
@@ -181,7 +198,7 @@ export default function NearbyPage() {
           <p className="zc-presence-caption">{enabled ? `Visible as ${alias} on this network` : "You are not visible on this network"}</p>
           <button className="zc-presence-caption zc-visibility-button" type="button" aria-pressed={enabled} onClick={toggleVisible}>{enabled ? "YOU · VISIBLE" : "YOU · HIDDEN"}</button>
         </div>
-        {peers.length > 8 ? <div className="zc-device-grid" aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.safetyWords, peer.error, index))}</AnimatePresence></div> : <div className="zc-device-orbit" aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.safetyWords, peer.error, index))}</AnimatePresence></div>}
+        {peers.length > 8 ? <div className="zc-device-grid" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index))}</AnimatePresence></div> : <div className="zc-device-orbit" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index))}</AnimatePresence></div>}
       </section>
 
       <div className="zc-nearby-alias"><span className="zc-nearby-alias-title">YOUR ALIAS</span><input aria-label="Your alias" maxLength={24} value={alias} onChange={(event) => setAlias(event.target.value)} onBlur={() => updateAlias(alias)} /><button type="button" className="zc-nearby-alias-change" aria-label="Generate a new alias" onClick={() => updateAlias(createAlias())}>New alias</button></div>
@@ -217,16 +234,26 @@ export default function NearbyPage() {
       {blocked.length > 0 && <details className="zc-secondary-section zc-recent"><summary>Blocked devices <span>{blocked.length}</span></summary>{blocked.map((fingerprint) => <p className="zc-blocked-row" key={fingerprint}><span className="zc-mono">{fingerprint.slice(0, 12)}</span><button className="zc-text-button" onClick={() => nearby.unblock(fingerprint)}>Unblock</button></p>)}</details>}
 
       {dragging && <div className="zc-drop-overlay" role="status"><div>Drop on a device to send</div><p>Choose a nearby device</p></div>}
+      <Dialog
+        open={textTarget !== null}
+        onClose={() => { setTextPending(false); setTextTarget(null); }}
+        title={`Send text${peers.find((peer) => peer.peerId === textTarget)?.alias ? ` to ${peers.find((peer) => peer.peerId === textTarget)?.alias}` : ""}`}
+      >
+        <form className="zc-text-send" onSubmit={(event) => { event.preventDefault(); if (textTarget) sendText(textTarget); }}>
+          <label>Message<input autoFocus maxLength={4096} value={textValue} onChange={(event) => setTextValue(event.target.value)} /></label>
+          <Button type="submit" disabled={!textValue.trim() || textPending}>Send</Button>
+          {textPending && <p className="zc-dialog-copy">Connecting securely… your message will send when ready.</p>}
+        </form>
+      </Dialog>
     </main>
   </LazyMotion>;
 
-  function renderDevice(peerId: string, peerAlias: string, fingerprint: string, state: string, safetyWords?: readonly string[] | null, error?: string | null, index = 0): ReactNode {
+  function renderDevice(peerId: string, peerAlias: string, fingerprint: string, state: string, error?: string | null, index = 0): ReactNode {
     const peer = peersById[peerId];
-    const isVerified = verified.has(peerId);
     const progress = useNearbyStore.getState().transfers.find((item) => item.peerId === peerId && item.state === "sending")?.progress;
     const secure = state === "secure";
     const offsets = peers.length <= 8 ? deviceOffsets(index, peers.length) : undefined;
-    return <m.article layout key={peerId} initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} animate={{ opacity: 1, scale: 1 }} exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} transition={reducedMotion ? { duration: 0.12 } : { type: "spring", stiffness: 300, damping: 30 }} className={`zc-device ${secure ? "is-ready" : ""}`} ref={(element) => {
+    return <m.article layout key={peerId} data-peer-index={index} data-peer-count={peers.length} initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} animate={{ opacity: 1, scale: 1 }} exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} transition={reducedMotion ? { duration: 0.12 } : { type: "spring", stiffness: 300, damping: 30 }} className={`zc-device ${secure ? "is-ready" : ""}`} ref={(element) => {
       if (!element || !offsets) return;
       element.style.setProperty("--zc-device-x", `${offsets.desktop[0]}%`);
       element.style.setProperty("--zc-device-y", `${offsets.desktop[1]}%`);
@@ -235,16 +262,16 @@ export default function NearbyPage() {
     }} onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add("is-drop-target"); }} onDragLeave={(event) => event.currentTarget.classList.remove("is-drop-target")} onDrop={(event) => sendDropped(peerId, event)}>
       <button className="zc-device-main" onClick={() => secure ? selectFiles(peerId) : nearby.connect(peerId)} aria-label={`${secure ? "Choose files to send to" : "Connect to"} ${peerAlias}`}>
         <span className="zc-device-avatar"><Glyph seed={fingerprint} />{progress !== undefined && <TransferProgress progress={progress} />}</span>
-        <strong className="zc-device-name">{peerAlias}</strong><span className="zc-device-status"><i />{DeviceState({ state, ...(progress !== undefined ? { progress } : {}) })}</span>{isVerified && <span className="zc-verified-mark" aria-label="Safety words verified this session">Verified</span>}
+        <strong className="zc-device-name">{peerAlias}</strong><span className="zc-device-status"><i />{DeviceState({ state, ...(progress !== undefined ? { progress } : {}) })}</span>
       </button>
-      <details className="zc-menu zc-device-menu"><summary aria-label={`More actions for ${peerAlias}`}>More</summary><div className="zc-menu-content">
-        {!secure && <button disabled={!enabled} onClick={() => nearby.connect(peerId)}>{state === "failed" ? "Retry connection" : "Connect"}</button>}
-        {safetyWords?.length ? <button disabled={isVerified} onClick={() => { if (window.confirm(`Compare these safety words on both devices:\n\n${safetyWords.join(" · ")}`)) setVerified((old) => new Set(old).add(peerId)); }}>Verify safety words</button> : null}
-        {secure && <button onClick={() => setTextTarget((current) => current === peerId ? null : peerId)}>Send text</button>}
+      <details className="zc-menu zc-device-menu" onToggle={(event) => {
+        const device = event.currentTarget.closest<HTMLElement>(".zc-device");
+        if (device) device.style.zIndex = event.currentTarget.open ? "50" : "1";
+      }}><summary aria-label={`More actions for ${peerAlias}`}>More</summary><div className="zc-menu-content">
+        <button onClick={(event) => { setTextValue(""); setTextPending(false); setTextTarget(peerId); if (!secure) nearby.connect(peerId); const menu = event.currentTarget.closest("details"); if (menu instanceof HTMLDetailsElement) menu.open = false; }}>Send text</button>
         {accessToken && ownedWorkspaces.length > 0 && <div className="zc-device-invite"><label>Invite to workspace<select aria-label="Workspace to invite to" value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)}><option value="">Choose workspace</option>{ownedWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label><div className="zc-invite-options"><select aria-label="Invite role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value as "editor" | "viewer")}><option value="editor">Editor</option><option value="viewer">Viewer</option></select><select aria-label="Invite expiry" value={inviteExpiry} onChange={(event) => setInviteExpiry(event.target.value as "1h" | "24h")}><option value="1h">1 hour</option><option value="24h">24 hours</option></select></div><button disabled={!workspaceId} onClick={() => void invitePeer(peerId)}>Send invite</button></div>}
         <button className="zc-danger-action" onClick={() => nearby.block(fingerprint)}>Block device</button>
       </div></details>
-      {textTarget === peerId && <form className="zc-text-send" onSubmit={(event) => { event.preventDefault(); sendText(peerId); }}><label>Message<input autoFocus maxLength={4096} value={textValue} onChange={(event) => setTextValue(event.target.value)} /></label><button type="submit" disabled={!textValue.trim()}>Send</button></form>}
       {error && <span className="zc-error-copy">{error}</span>}{peer?.error && !error && <span className="zc-error-copy">{peer.error}</span>}
     </m.article>;
   }

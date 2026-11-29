@@ -181,6 +181,11 @@ export default function WorkspacePeerPanel({
               ? isJoined && activeWorkspaceId === workspaceId
               : peer?.dataChannelState === "open";
             const verified = member.verified || peer?.verified === true;
+            const hasMemberActions = member.userId !== userId && (
+              (peer?.handshakeState === "secure" && Boolean(peer.fingerprint)) ||
+              (role === "owner" && member.role !== "owner") ||
+              member.pinStatus === "mismatch"
+            );
             return (
               <article className={`zc-member-row${connected ? " is-online" : " is-offline"}`} key={member.userId}>
                 <span className="zc-member-glyph" aria-hidden="true"><IdentityGlyph seed={member.fingerprint} size="small" /></span>
@@ -198,24 +203,24 @@ export default function WorkspacePeerPanel({
                         ? <span className="zc-verified-label">✓ VERIFIED</span>
                         : <span className="zc-mono">UNVERIFIED</span>}
                 </div>
-                <details className="zc-member-menu">
-                  <summary aria-label={`Actions for ${member.displayName}`}>More</summary>
-                  <div className="zc-menu-content">
-                    {peer?.handshakeState === "secure" && peer.fingerprint && (
-                      <button type="button" onClick={() => setPeerToVerify(peer)}>{peer.verified ? "View verification" : "Verify"}</button>
-                    )}
-                    {role === "owner" && member.role !== "owner" && (
-                      <label className="zc-member-role-control">Change role
-                        <select aria-label={`Role for ${member.displayName}`} value={member.role} onChange={(event) => onChangeRole(member.userId, event.currentTarget.value as "editor" | "viewer")}>
-                          <option value="editor">Editor</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
-                      </label>
-                    )}
-                    {member.pinStatus === "mismatch" && <button type="button" onClick={() => onReviewKey(member.userId)}>Review changed key</button>}
-                    {role === "owner" && member.role !== "owner" && <button type="button" className="is-danger" onClick={() => onRemoveMember(member.userId)}>Remove and rotate key</button>}
-                  </div>
-                </details>
+                {hasMemberActions && <details className="zc-member-menu">
+                    <summary aria-label={`Actions for ${member.displayName}`}>More</summary>
+                    <div className="zc-menu-content">
+                      {peer?.handshakeState === "secure" && peer.fingerprint && (
+                        <button type="button" onClick={() => setPeerToVerify(peer)}>{peer.verified ? "View verification" : "Verify"}</button>
+                      )}
+                      {role === "owner" && member.role !== "owner" && (
+                        <label className="zc-member-role-control">Change role
+                          <select aria-label={`Role for ${member.displayName}`} value={member.role} onChange={(event) => onChangeRole(member.userId, event.currentTarget.value as "editor" | "viewer")}>
+                            <option value="editor">Editor</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        </label>
+                      )}
+                      {member.pinStatus === "mismatch" && <button type="button" onClick={() => onReviewKey(member.userId)}>Review changed key</button>}
+                      {role === "owner" && member.role !== "owner" && <button type="button" className="is-danger" onClick={() => onRemoveMember(member.userId)}>Remove and rotate key</button>}
+                    </div>
+                  </details>}
               </article>
             );
           })}

@@ -392,7 +392,21 @@ function WorkspaceDetail() {
             <div className="zc-workspace-actions">
               {workspace.role === "owner" && <Button variant="outline" onClick={() => setShowInviteDialog(true)}>Invite</Button>}
               {(workspace.role === "owner" || workspace.role === "editor") && <Button onClick={() => filesRef.current?.openPicker()}>Add files</Button>}
-              <details className="zc-workspace-overflow">
+              <details className="zc-workspace-overflow" onToggle={(event) => {
+                const details = event.currentTarget;
+                if (!details.open || window.matchMedia("(min-width: 761px)").matches) return;
+                const trigger = details.querySelector("summary");
+                const panel = details.querySelector<HTMLElement>(".zc-menu-content");
+                if (!trigger || !panel) return;
+                const rect = trigger.getBoundingClientRect();
+                const panelHeight = Math.min(panel.scrollHeight, window.innerHeight - 100);
+                const belowTop = rect.bottom + 6;
+                const top = belowTop + panelHeight <= window.innerHeight - 80
+                  ? belowTop
+                  : Math.max(12, rect.top - panelHeight - 6);
+                details.style.setProperty("--zc-menu-top", `${top}px`);
+                details.style.setProperty("--zc-menu-right", `${Math.max(12, window.innerWidth - rect.right)}px`);
+              }}>
                 <summary aria-label="Workspace options">More</summary>
                 <div className="zc-menu-content">
                   <button type="button" onClick={() => setShowSecurityDialog(true)}>Security</button>

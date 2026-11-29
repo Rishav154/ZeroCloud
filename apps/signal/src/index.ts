@@ -51,6 +51,7 @@ async function start(): Promise<void> {
   const ipBySocket = new WeakMap<WebSocket, string>();
   const startedAt = Date.now();
 
+  app.get("/uptimecheck", (_request, response) => response.sendStatus(200));
   app.use(httpLogger);
   app.use(cors({ origin: config.ALLOWED_ORIGIN }));
   app.use(helmet());

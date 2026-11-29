@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { z } from "zod";
 import { workspaceKeyring } from "../workspaces/keyring";
+import { clearActiveIdentity, setActiveIdentity } from "../identity/identityStore";
 
 export const sessionUserSchema = z.object({
   id: z.string().uuid(),
@@ -42,6 +43,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         : null;
       if (parsed?.success) {
         set({ ...parsed.data, ready: true });
+        void setActiveIdentity(parsed.data.user.fingerprint).catch(() => undefined);
       } else {
         sessionStorage.removeItem(SESSION_KEY);
         set({ accessToken: null, user: null, ready: true });
@@ -59,6 +61,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   clearSession: () => {
     workspaceKeyring.clearAll();
     sessionStorage.removeItem(SESSION_KEY);
+    void clearActiveIdentity().catch(() => undefined);
     set({ accessToken: null, user: null, ready: true });
   },
 }));

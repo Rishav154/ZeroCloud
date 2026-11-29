@@ -109,7 +109,7 @@ button:active { transform: scale(.98); }
 .zc-verified-mark { color: #6fcf97; font-size: 9px; }
 .zc-device-progress { position: absolute; width: 54px; height: 54px; inset: -5px; overflow: visible; transform: rotate(-90deg); }
 .zc-device-progress circle { fill: none; stroke: #eceee81f; stroke-width: 1.5; }
-.zc-device-progress .zc-progress-value { stroke: var(--zc-accent-hover); stroke-linecap: round; transition: stroke-dasharray 180ms ease; }
+.zc-device-progress .zc-progress-value { stroke: var(--zc-accent-hover); stroke-linecap: round; stroke-dasharray: var(--progress, 0) 100; transition: stroke-dasharray 180ms ease; }
 .zc-device.is-drop-target .zc-device-main { transform: scale(1.06); border-color: var(--zc-accent); background: #171a18; }
 .zc-device-menu { position: absolute; right: -8px; top: 5px; }
 .zc-menu > summary { list-style: none; cursor: pointer; min-width: 38px; min-height: 38px; padding: 0 4px; border-radius: 8px; color: var(--zc-secondary); font-size: 0; display: grid; place-items: center; }
@@ -408,7 +408,7 @@ progress { accent-color: var(--zc-accent); }
 .zc-workspace-stats progress::-moz-progress-bar { background: var(--zc-accent); border-radius: 99px; }
 .zc-change-subline .zc-change-bars { margin-left: auto; }
 .zc-change-bars { height: 20px; display: flex; align-items: end; gap: 4px; }
-.zc-change-bars i { width: 6px; min-height: 3px; display: block; background: var(--zc-border); }
+.zc-change-bars i { width: 6px; height: var(--bar-height, 3px); min-height: 3px; display: block; background: var(--zc-border); }
 .zc-change-bars i.is-today { background: var(--zc-accent); }
 .zc-workspace-stats .is-no-changes .zc-change-bars i { opacity: .45; }
 .zc-workspace-segments { display: none; }

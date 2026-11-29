@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Button } from "../../components/ui/button";
 import {
   Card,
@@ -11,30 +11,15 @@ import {
   CardHeader,
   CardTitle,
 } from "../../components/ui/card";
-import {
-  ApiError,
-  loadLocalIdentity,
-  type LocalIdentity,
-  registerAccount,
-} from "../../lib/auth/api";
+import { registerAccount } from "../../lib/auth/api";
 import { useAuthStore } from "../../lib/auth/session";
 import { getPostAuthPath } from "../../lib/auth/returnPath";
 
 export default function RegisterPage() {
   const router = useRouter();
   const setSession = useAuthStore((state) => state.setSession);
-  const [identity, setIdentity] = useState<LocalIdentity | null>(null);
-  const [identityError, setIdentityError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    void loadLocalIdentity()
-      .then(setIdentity)
-      .catch(() => {
-        setIdentityError("Could not load this browser's identity key");
-      });
-  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -42,30 +27,17 @@ export default function RegisterPage() {
     const form = new FormData(event.currentTarget);
     setBusy(true);
     try {
-      if (!identity) throw new Error(identityError ?? "Identity is not ready");
       const session = await registerAccount(
         {
           email: String(form.get("email") ?? ""),
           password: String(form.get("password") ?? ""),
           displayName: String(form.get("displayName") ?? ""),
         },
-        identity,
       );
       setSession(session);
       router.replace(getPostAuthPath());
     } catch (caught) {
-      if (
-        caught instanceof ApiError &&
-        caught.code === "IDENTITY_ALREADY_BOUND"
-      ) {
-        setError(
-          "This browser identity is already bound to an account. Sign in to that account instead.",
-        );
-      } else {
-        setError(
-          caught instanceof Error ? caught.message : "Registration failed",
-        );
-      }
+      setError(caught instanceof Error ? caught.message : "Registration failed");
     } finally {
       setBusy(false);
     }
@@ -77,16 +49,10 @@ export default function RegisterPage() {
         <CardHeader>
           <CardTitle>Create a ZeroCloud account</CardTitle>
           <CardDescription>
-            One browser identity is permanently bound to one account in this
-            phase.
+            Your identity is encrypted and can be restored when you sign in.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {!identity && !identityError && <p role="status" className="mb-4 text-sm text-zinc-400">Preparing this browser’s identity…</p>}
-          {identityError && <p role="alert" className="mb-4 text-sm text-rose-300">{identityError}</p>}
-          <p className="mb-5 text-sm text-zinc-400">
-            This identity has no recovery yet. <Link href="/settings/security" className="text-violet-300 hover:text-violet-200">Security settings</Link>
-          </p>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block text-sm text-zinc-300">
               Display name
@@ -110,15 +76,16 @@ export default function RegisterPage() {
               />
             </label>
             <label className="block text-sm text-zinc-300">
-              Password (at least 10 characters)
+              Password (at least 12 characters)
               <input
                 className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
                 name="password"
                 type="password"
                 autoComplete="new-password"
-                minLength={10}
+                minLength={12}
                 required
               />
+              <span className="mt-1 block text-xs text-zinc-500">Your password also protects your encrypted identity, so choose a strong one.</span>
             </label>
             {error && (
               <p role="alert" className="text-sm text-rose-300">
@@ -127,10 +94,10 @@ export default function RegisterPage() {
             )}
             <Button
               type="submit"
-              disabled={!identity || busy}
+              disabled={busy}
               className="w-full"
             >
-              {busy ? "Creating account…" : "Create account"}
+              {busy ? "Securing your account…" : "Create account"}
             </Button>
           </form>
           <p className="mt-5 text-sm text-zinc-400">

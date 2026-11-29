@@ -15,7 +15,7 @@ import {
   CardTitle,
 } from "../../../components/ui/card";
 import { useAuthStore } from "../../../lib/auth/session";
-import { loadLocalIdentity, loginAccount } from "../../../lib/auth/api";
+import { loginAccount } from "../../../lib/auth/api";
 import { acceptInvite, fetchInvite } from "../../../lib/workspaces/api";
 
 function InviteJoin() {
@@ -87,13 +87,11 @@ function InviteJoin() {
     setBusy(true);
     setError(null);
     try {
-      const identity = await loadLocalIdentity();
       const session = await loginAccount(
         {
           email: String(form.get("email") ?? ""),
           password: String(form.get("password") ?? ""),
         },
-        identity,
       );
       setSession(session);
     } catch (caught) {

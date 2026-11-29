@@ -4,6 +4,7 @@ import type { DatabaseHealth } from "./db/readiness.js";
 export type HealthConfig = {
   BUILD_SHA: string;
   BUILD_TIME: string;
+  REGION?: string;
 };
 
 export function createHealthHandler(
@@ -23,6 +24,7 @@ export function createHealthHandler(
       db,
       build: { sha: config.BUILD_SHA, time: config.BUILD_TIME },
       nearby: nearbyCounts(),
+      ...(config.REGION ? { region: config.REGION } : {}),
     });
   };
 }

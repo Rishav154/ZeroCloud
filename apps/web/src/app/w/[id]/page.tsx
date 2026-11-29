@@ -9,6 +9,7 @@ import { AuthGate } from "../../../components/auth/AuthGate";
 import WorkspacePeerPanel, { type WorkspaceMemberSummary } from "../../../components/workspaces/WorkspacePeerPanel";
 import FilesTab, { type FilesTabHandle, type WorkspaceFileStats } from "../../../components/workspaces/FilesTab";
 import { Button } from "../../../components/ui/button";
+import { ActivityBar } from "../../../components/DynamicVisuals";
 import { Dialog } from "../../../components/ui/dialog";
 import { ApiError, loadLocalIdentity, type LocalIdentity } from "../../../lib/auth/api";
 import { useAuthStore } from "../../../lib/auth/session";
@@ -560,7 +561,7 @@ function WorkspaceStats({ stats, onlineCount, memberCount }: {
       <article><p className="zc-mono">FILES</p><strong>{stats ? stats.count : "—"}</strong><span className="zc-stat-subline">{stats ? formatSize(stats.localBytes).toUpperCase() + " ON THIS DEVICE" : "LOADING"}</span></article>
       <article><p className="zc-mono">ONLINE</p><strong>{onlineCount}/{memberCount}</strong><span className="zc-stat-subline">MEMBERS CONNECTED</span></article>
       <article><p className="zc-mono">SYNCED</p><strong>{stats ? stats.syncedCount + "/" + stats.syncTotal : "—"}</strong><div className="zc-stat-subline zc-sync-subline"><span>{syncSubline}</span><progress max={100} value={percentSynced} aria-label="Files synced" /></div></article>
-      <article className={changeTotal === 0 ? "is-no-changes" : ""}><p className="zc-mono">CHANGES · 7 DAYS</p><strong>{stats ? changeTotal : "—"}</strong><div className="zc-stat-subline zc-change-subline"><span>{changeTotal === 0 ? "NO CHANGES IN 7 DAYS" : "CHANGES IN 7 DAYS"}</span><div className="zc-change-bars" role="img" aria-label={"Changes across the last seven days: " + changeCounts.join(", ")}>{changeCounts.map((count, index) => <i className={index === changeCounts.length - 1 ? "is-today" : ""} style={{ height: Math.max(3, count / maxChanges * 28) + "px" }} key={index} />)}</div></div></article>
+      <article className={changeTotal === 0 ? "is-no-changes" : ""}><p className="zc-mono">CHANGES · 7 DAYS</p><strong>{stats ? changeTotal : "—"}</strong><div className="zc-stat-subline zc-change-subline"><span>{changeTotal === 0 ? "NO CHANGES IN 7 DAYS" : "CHANGES IN 7 DAYS"}</span><div className="zc-change-bars" role="img" aria-label={"Changes across the last seven days: " + changeCounts.join(", ")}>{changeCounts.map((count, index) => <ActivityBar key={index} value={count} maximum={maxChanges} today={index === changeCounts.length - 1} />)}</div></div></article>
     </section>
   );
 }

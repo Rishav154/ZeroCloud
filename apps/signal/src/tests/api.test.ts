@@ -6,8 +6,8 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import {
-  fingerprintPublicKey,
-  generateIdentityKeyPair,
+  createRecoverableIdentity,
+  deriveAccountKeys,
   parseServerMessage,
   type IdentityKeyPair,
   type ServerSignalMessage,
@@ -84,12 +84,14 @@ async function openAuthenticatedSocket(
   return socket;
 }
 
-async function identityPair(forceP256 = false): Promise<{
+async function identityPair(email = "person@example.com", password = "correct-horse-battery", forceP256 = false): Promise<{
   pair: IdentityKeyPair;
   fingerprint: string;
+  backup: Awaited<ReturnType<typeof createRecoverableIdentity>>["backup"];
 }> {
-  const pair = await generateIdentityKeyPair(forceP256);
-  return { pair, fingerprint: await fingerprintPublicKey(pair.publicKeyRaw) };
+  const keys = await deriveAccountKeys(password, email, 100_000);
+  const pair = await createRecoverableIdentity(keys.backupKey, forceP256);
+  return { pair, fingerprint: pair.fingerprint, backup: pair.backup };
 }
 
 async function register(
@@ -98,15 +100,21 @@ async function register(
   identityInput?: Awaited<ReturnType<typeof identityPair>>,
   password = "correct-horse-battery",
 ) {
-  const identity = identityInput ?? (await identityPair());
+  const identity = identityInput ?? (await identityPair(email, password));
   return client.post("/api/auth/register").send({
     email,
-    password,
+    authSecret: (await deriveAccountKeys(password, email, 100_000)).authSecret,
+    kdfIterations: 100_000,
     displayName: "Test User",
     publicKey: Buffer.from(identity.pair.publicKeyRaw).toString("base64"),
     keyAlg: identity.pair.algorithm,
     fingerprint: identity.fingerprint,
+    backup: identity.backup,
   });
+}
+
+async function loginSecret(email: string, password: string, iterations = 100_000) {
+  return (await deriveAccountKeys(password, email, iterations)).authSecret;
 }
 
 beforeAll(async () => {
@@ -125,7 +133,7 @@ afterAll(async () => {
 describe("account API", () => {
   it("registers and logs in with a normalized email", async () => {
     const client = apiClient();
-    const identity = await identityPair();
+    const identity = await identityPair("Person@Example.com");
     const created = await register(client, "  Person@Example.com ", identity);
     expect(created.status).toBe(201);
     expect(created.body.user.email).toBe("person@example.com");
@@ -134,7 +142,7 @@ describe("account API", () => {
 
     const login = await client.post("/api/auth/login").send({
       email: "PERSON@example.com",
-      password: "correct-horse-battery",
+      authSecret: await loginSecret("PERSON@example.com", "correct-horse-battery"),
     });
     expect(login.status).toBe(200);
     expect(login.body.user.fingerprint).toBe(identity.fingerprint);
@@ -162,26 +170,28 @@ describe("account API", () => {
       firstIdentity,
     );
     expect(duplicateIdentity.status).toBe(409);
-    expect(duplicateIdentity.body.error.code).toBe("IDENTITY_ALREADY_BOUND");
+    expect(duplicateIdentity.body.error.code).toBe("IDENTITY_CONFLICT");
   });
 
   it("rejects a fingerprint mismatch and a weak password", async () => {
     const client = apiClient();
-    const identity = await identityPair();
+    const identity = await identityPair("known@example.com");
     const mismatch = await client.post("/api/auth/register").send({
       email: "person@example.com",
-      password: "correct-horse-battery",
+      authSecret: await loginSecret("person@example.com", "correct-horse-battery"),
+      kdfIterations: 100_000,
       displayName: "Test User",
       publicKey: Buffer.from(identity.pair.publicKeyRaw).toString("base64"),
       keyAlg: identity.pair.algorithm,
       fingerprint: "0".repeat(64),
+      backup: identity.backup,
     });
     expect(mismatch.status).toBe(400);
     expect(mismatch.body.error.code).toBe("FINGERPRINT_MISMATCH");
 
     const weak = await client.post("/api/auth/register").send({
       email: "person@example.com",
-      password: "short",
+      password: "too-short-raw-password",
       displayName: "Test User",
       publicKey: Buffer.from(identity.pair.publicKeyRaw).toString("base64"),
       keyAlg: identity.pair.algorithm,
@@ -190,21 +200,128 @@ describe("account API", () => {
     expect(weak.status).toBe(400);
   });
 
+  it("requires a valid encrypted backup and rejects a raw password field", async () => {
+    const client = apiClient();
+    const email = "no-backup@example.com";
+    const identity = await identityPair(email);
+    const secret = await loginSecret(email, "correct-horse-battery");
+    const withoutBackup = await client.post("/api/auth/register").send({
+      email, authSecret: secret, kdfIterations: 100_000, displayName: "Test User",
+      publicKey: Buffer.from(identity.pair.publicKeyRaw).toString("base64"),
+      keyAlg: identity.pair.algorithm, fingerprint: identity.fingerprint,
+    });
+    expect(withoutBackup.status).toBe(400);
+    const withRawPassword = await client.post("/api/auth/register").send({
+      email, password: "correct-horse-battery", authSecret: secret, kdfIterations: 100_000,
+      displayName: "Test User", publicKey: Buffer.from(identity.pair.publicKeyRaw).toString("base64"),
+      keyAlg: identity.pair.algorithm, fingerprint: identity.fingerprint, backup: identity.backup,
+    });
+    expect(withRawPassword.status).toBe(400);
+  });
+
   it("uses the same invalid-credentials response for unknown email and wrong password", async () => {
     const client = apiClient();
-    const identity = await identityPair();
+    const identity = await identityPair("owner@example.com");
     await register(client, "known@example.com", identity);
     const wrongPassword = await client.post("/api/auth/login").send({
       email: "known@example.com",
-      password: "incorrect-password",
+      authSecret: await loginSecret("known@example.com", "incorrect-password"),
     });
     const unknownEmail = await client.post("/api/auth/login").send({
       email: "unknown@example.com",
-      password: "incorrect-password",
+      authSecret: await loginSecret("unknown@example.com", "incorrect-password"),
     });
     expect(wrongPassword.status).toBe(401);
     expect(unknownEmail.status).toBe(401);
     expect(wrongPassword.body).toEqual(unknownEmail.body);
+  });
+
+  it("returns the same prelogin shape for known and unknown email and rejects raw passwords", async () => {
+    const client = apiClient();
+    const identity = await identityPair("known@example.com");
+    await register(client, "known@example.com", identity);
+    const known = await client.post("/api/auth/prelogin").send({ email: "known@example.com" });
+    const unknown = await client.post("/api/auth/prelogin").send({ email: "missing@example.com" });
+    expect(Object.keys(known.body).sort()).toEqual(["kdfIterations", "kdfVersion"]);
+    expect(unknown.body).toEqual({ kdfIterations: 600_000, kdfVersion: 1 });
+    expect(known.body).toEqual({ kdfIterations: 100_000, kdfVersion: 1 });
+    const rawPassword = await client.post("/api/auth/login").send({ email: "known@example.com", password: "a-raw-password-that-must-never-be-accepted" });
+    expect(rawPassword.status).toBe(400);
+  });
+
+  it("enforces prelogin and per-account backup/password-change limits", async () => {
+    const client = apiClient();
+    const preloginStatuses: number[] = [];
+    for (let index = 0; index < 31; index += 1) {
+      preloginStatuses.push((await client.post("/api/auth/prelogin").send({ email: "limit@example.com" })).status);
+    }
+    expect(preloginStatuses.slice(0, 30).every((status) => status === 200)).toBe(true);
+    expect(preloginStatuses[30]).toBe(429);
+
+    const identity = await identityPair("limit-user@example.com");
+    const created = await register(client, "limit-user@example.com", identity);
+    const token = created.body.accessToken as string;
+    const backupStatuses: number[] = [];
+    for (let index = 0; index < 11; index += 1) {
+      backupStatuses.push((await client.get("/api/identity-backup").set("authorization", `Bearer ${token}`)).status);
+    }
+    expect(backupStatuses.slice(0, 10).every((status) => status === 200)).toBe(true);
+    expect(backupStatuses[10]).toBe(429);
+
+    const changeStatuses: number[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      changeStatuses.push((await client.post("/api/auth/change-password").set("authorization", `Bearer ${token}`).send({})).status);
+    }
+    expect(changeStatuses.slice(0, 5).every((status) => status === 400)).toBe(true);
+    expect(changeStatuses[5]).toBe(429);
+  });
+
+  it("serves only the caller backup and atomically changes credentials and token version", async () => {
+    const client = apiClient();
+    const email = "recover@example.com";
+    const oldPassword = "correct-horse-battery";
+    const identity = await identityPair(email, oldPassword);
+    const created = await register(client, email, identity, oldPassword);
+    expect(created.status).toBe(201);
+    const token = created.body.accessToken as string;
+    const backup = await client.get("/api/identity-backup").set("authorization", `Bearer ${token}`);
+    expect(backup.status).toBe(200);
+    expect(backup.body).toEqual(identity.backup);
+    const stored = await pool.query("SELECT blob FROM identity_backups WHERE user_id = $1", [created.body.user.id]);
+    expect(stored.rows[0]?.blob).toBe(identity.backup.blob);
+    const otherEmail = "other-recover@example.com";
+    const otherPassword = "another-correct-horse-battery";
+    const otherIdentity = await identityPair(otherEmail, otherPassword);
+    const otherCreated = await register(client, otherEmail, otherIdentity, otherPassword);
+    const otherBackup = await client.get("/api/identity-backup").set("authorization", `Bearer ${otherCreated.body.accessToken as string}`);
+    expect(otherBackup.body.fingerprint).toBe(otherIdentity.fingerprint);
+    expect(otherBackup.body.fingerprint).not.toBe(identity.fingerprint);
+
+    const wrongOld = await client.post("/api/auth/change-password").set("authorization", `Bearer ${token}`).send({
+      oldAuthSecret: await loginSecret(email, "incorrect-old-password"),
+      newAuthSecret: "n".repeat(43), newKdfIterations: 120_000,
+      newBackup: identity.backup,
+    });
+    expect(wrongOld.status).toBe(401);
+    expect((await client.post("/api/auth/login").send({ email, authSecret: await loginSecret(email, oldPassword) })).status).toBe(200);
+
+    const nextPassword = "a-different-strong-password";
+    const nextKeys = await deriveAccountKeys(nextPassword, email, 120_000);
+    const changed = await client.post("/api/auth/change-password").set("authorization", `Bearer ${token}`).send({
+      oldAuthSecret: await loginSecret(email, oldPassword),
+      newAuthSecret: nextKeys.authSecret,
+      newKdfIterations: 120_000,
+      newBackup: { ...identity.backup, blob: Buffer.alloc(64, 1).toString("base64") },
+    });
+    expect(changed.status).toBe(200);
+    expect((await client.get("/api/me").set("authorization", `Bearer ${token}`)).status).toBe(401);
+    const newToken = changed.body.accessToken as string;
+    expect((await client.get("/api/me").set("authorization", `Bearer ${newToken}`)).status).toBe(200);
+    expect((await client.post("/api/auth/login").send({ email, authSecret: await loginSecret(email, oldPassword) })).status).toBe(401);
+    const newLogin = await client.post("/api/auth/login").send({ email, authSecret: await loginSecret(email, nextPassword, 120_000) });
+    expect(newLogin.status).toBe(200);
+    expect(newLogin.body.fingerprint).toBe(identity.fingerprint);
+    expect((await client.get("/api/identity-backup").set("authorization", `Bearer ${newToken}`)).body.blob).toBe(Buffer.alloc(64, 1).toString("base64"));
   });
 
   it("requires valid sessions on protected endpoints", async () => {
@@ -234,7 +351,7 @@ describe("account API", () => {
     for (let attempt = 0; attempt < 11; attempt += 1) {
       const response = await client.post("/api/auth/login").send({
         email: "unknown@example.com",
-        password: "incorrect-password",
+        authSecret: "a".repeat(43),
       });
       statuses.push(response.status);
     }
@@ -292,8 +409,8 @@ describe("workspace API", () => {
 
   it("returns 404 when a non-member requests a workspace", async () => {
     const client = apiClient();
-    const ownerIdentity = await identityPair();
-    const outsiderIdentity = await identityPair();
+    const ownerIdentity = await identityPair("owner@example.com");
+    const outsiderIdentity = await identityPair("outsider@example.com");
     const owner = await register(client, "owner@example.com", ownerIdentity);
     const outsider = await register(
       client,

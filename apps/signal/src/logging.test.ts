@@ -17,6 +17,12 @@ describe("structured log redaction", () => {
         headers: { authorization: "Bearer authorization-secret" },
         body: {
           password: "password-secret",
+          authSecret: "auth-secret-value",
+          oldAuthSecret: "old-auth-secret-value",
+          newAuthSecret: "new-auth-secret-value",
+          backup: "backup-secret-value",
+          blob: "blob-secret-value",
+          newBackup: "new-backup-secret-value",
           token: "token-secret",
           wrappedKey: "wrapped-key-secret",
           sealed: "sealed-secret",
@@ -29,6 +35,12 @@ describe("structured log redaction", () => {
     for (const value of [
       "authorization-secret",
       "password-secret",
+      "auth-secret-value",
+      "old-auth-secret-value",
+      "new-auth-secret-value",
+      "backup-secret-value",
+      "blob-secret-value",
+      "new-backup-secret-value",
       "token-secret",
       "wrapped-key-secret",
       "sealed-secret",
@@ -37,7 +49,7 @@ describe("structured log redaction", () => {
     ]) {
       expect(output).not.toContain(value);
     }
-    expect(output.match(/\[REDACTED\]/g)).toHaveLength(7);
+    expect(output.match(/\[REDACTED\]/g)).toHaveLength(13);
   });
 
   it("allows only the short nearby group ID in nearby diagnostics", () => {

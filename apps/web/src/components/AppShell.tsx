@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { useAuthStore } from "../lib/auth/session";
 import { useNearbyStore } from "../lib/nearby/nearby-store";
+import { resetIdentity } from "../lib/identity/identityStore";
 
 export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) {
   const pathname = usePathname();
@@ -13,6 +14,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const nearbyCount = useNearbyStore((state) => Object.keys(state.peers).length);
   const hydrate = useAuthStore((state) => state.hydrate);
   const clearSession = useAuthStore((state) => state.clearSession);
+  const fingerprint = useAuthStore((state) => state.user?.fingerprint ?? null);
 
   useEffect(() => { hydrate(); }, [hydrate]);
 
@@ -22,6 +24,17 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   function signOut(): void {
     clearSession();
     router.push("/");
+  }
+
+  async function signOutAndRemoveIdentity(): Promise<void> {
+    if (!fingerprint || !window.confirm("You can restore it by signing in again with your password.")) return;
+    try {
+      await resetIdentity(fingerprint);
+      clearSession();
+      router.push("/");
+    } catch {
+      window.alert("Could not remove this identity from the browser. Try again.");
+    }
   }
 
   return (
@@ -40,6 +53,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <div className="zc-account-popover">
               <Link href="/settings/security">Security settings</Link>
               <button type="button" onClick={signOut}>Sign out</button>
+              <button type="button" onClick={() => void signOutAndRemoveIdentity()}>Sign out and remove my identity from this browser</button>
               <Link href="/preflight">Diagnostics</Link>
             </div>
           </details> : <Link className="zc-sign-in" href="/login">Sign in</Link>}

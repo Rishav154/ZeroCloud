@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "node scripts/check-production-config.mjs && next build --webpack",
+    "build": "node scripts/check-production-config.mjs && node scripts/check-inline-styles.mjs && next build --webpack",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run src",
+    "test": "node scripts/check-inline-styles.mjs && vitest run src",
     "e2e:smoke": "playwright test"
   },
   "dependencies": {

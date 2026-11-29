@@ -185,20 +185,22 @@ export class WorkspaceHub {
       }
       let userId: string;
       let expiresAt: number;
+      let tokenVersion: number;
       try {
         const session = await verifySessionToken(message.token, this.jwtSecret);
         userId = session.userId;
         expiresAt = session.expiresAt;
+        tokenVersion = session.tokenVersion;
       } catch {
         this.sendError(state, "UNAUTHORIZED", "Invalid or expired session");
         state.socket.close(4401, "Invalid session");
         return;
       }
-      const exists = await this.pool.query(
-        "SELECT 1 FROM users WHERE id = $1",
+      const exists = await this.pool.query<{ token_version: number }>(
+        "SELECT token_version FROM users WHERE id = $1",
         [userId],
       );
-      if (!exists.rowCount) {
+      if (!exists.rowCount || exists.rows[0]?.token_version !== tokenVersion) {
         this.sendError(state, "UNAUTHORIZED", "Invalid or expired session");
         state.socket.close(4401, "Unknown account");
         return;

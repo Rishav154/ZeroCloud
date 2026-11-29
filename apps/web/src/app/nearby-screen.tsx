@@ -1,10 +1,11 @@
 "use client";
 
-import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from "motion/react";
+import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "motion/react";
 import QRCode from "qrcode";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
+import { TransferProgress } from "../components/DynamicVisuals";
 import { IdentityGlyph } from "../components/IdentityGlyph";
 import { useNearby } from "../components/nearby/NearbyProvider";
 import { useAuthStore } from "../lib/auth/session";
@@ -225,15 +226,15 @@ export default function NearbyPage() {
     const progress = useNearbyStore.getState().transfers.find((item) => item.peerId === peerId && item.state === "sending")?.progress;
     const secure = state === "secure";
     const offsets = peers.length <= 8 ? deviceOffsets(index, peers.length) : undefined;
-    const style = offsets ? {
-      "--zc-device-x": `${offsets.desktop[0]}%`,
-      "--zc-device-y": `${offsets.desktop[1]}%`,
-      "--zc-device-mobile-x": `${offsets.mobile[0]}%`,
-      "--zc-device-mobile-y": `${offsets.mobile[1]}%`,
-    } as MotionStyle : undefined;
-    return <m.article layout key={peerId} initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} animate={{ opacity: 1, scale: 1 }} exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} transition={reducedMotion ? { duration: 0.12 } : { type: "spring", stiffness: 300, damping: 30 }} className={`zc-device ${secure ? "is-ready" : ""}`} {...(style ? { style } : {})} onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add("is-drop-target"); }} onDragLeave={(event) => event.currentTarget.classList.remove("is-drop-target")} onDrop={(event) => sendDropped(peerId, event)}>
+    return <m.article layout key={peerId} initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} animate={{ opacity: 1, scale: 1 }} exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86 }} transition={reducedMotion ? { duration: 0.12 } : { type: "spring", stiffness: 300, damping: 30 }} className={`zc-device ${secure ? "is-ready" : ""}`} ref={(element) => {
+      if (!element || !offsets) return;
+      element.style.setProperty("--zc-device-x", `${offsets.desktop[0]}%`);
+      element.style.setProperty("--zc-device-y", `${offsets.desktop[1]}%`);
+      element.style.setProperty("--zc-device-mobile-x", `${offsets.mobile[0]}%`);
+      element.style.setProperty("--zc-device-mobile-y", `${offsets.mobile[1]}%`);
+    }} onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add("is-drop-target"); }} onDragLeave={(event) => event.currentTarget.classList.remove("is-drop-target")} onDrop={(event) => sendDropped(peerId, event)}>
       <button className="zc-device-main" onClick={() => secure ? selectFiles(peerId) : nearby.connect(peerId)} aria-label={`${secure ? "Choose files to send to" : "Connect to"} ${peerAlias}`}>
-        <span className="zc-device-avatar"><Glyph seed={fingerprint} />{progress !== undefined && <svg className="zc-device-progress" viewBox="0 0 52 52" aria-label={`Sending ${Math.round(progress * 100)} percent`}><circle cx="26" cy="26" r="24" pathLength="100" /><circle className="zc-progress-value" cx="26" cy="26" r="24" pathLength="100" style={{ strokeDasharray: `${Math.max(0, Math.min(100, progress * 100))} 100` }} /></svg>}</span>
+        <span className="zc-device-avatar"><Glyph seed={fingerprint} />{progress !== undefined && <TransferProgress progress={progress} />}</span>
         <strong className="zc-device-name">{peerAlias}</strong><span className="zc-device-status"><i />{DeviceState({ state, ...(progress !== undefined ? { progress } : {}) })}</span>{isVerified && <span className="zc-verified-mark" aria-label="Safety words verified this session">Verified</span>}
       </button>
       <details className="zc-menu zc-device-menu"><summary aria-label={`More actions for ${peerAlias}`}>More</summary><div className="zc-menu-content">

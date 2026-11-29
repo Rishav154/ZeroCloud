@@ -10,7 +10,10 @@ describe("web security headers", () => {
     expect(values.get("referrer-policy")).toBe("no-referrer");
     expect(values.get("x-content-type-options")).toBe("nosniff");
     expect(values.get("x-frame-options")).toBe("DENY");
-    expect(values.get("permissions-policy")).toContain("camera=()");
+    const permissions = values.get("permissions-policy") ?? "";
+    const recognized = new Set(["camera", "microphone", "geolocation", "payment", "usb"]);
+    expect(permissions.split(", ").every((directive) => recognized.has(directive.split("=")[0] ?? ""))).toBe(true);
+    expect(permissions).toContain("camera=()");
     expect(values.get("cross-origin-opener-policy")).toBe("same-origin");
   });
 

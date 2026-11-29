@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { parseServerMessage, generateIdentityKeyPair } from "@zerocloud/shared";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
@@ -8,9 +9,10 @@ import { loadExistingIdentity } from "../../lib/identity/identityStore";
 import { useAuthStore } from "../../lib/auth/session";
 import { publicConfig } from "../../lib/config";
 import { useNearbyStore } from "../../lib/nearby/nearby-store";
+import { classifyRequestFailure, MAX_CHECK_ATTEMPTS, statusClass, statusLabel } from "./checks";
 
 type CheckStatus = "checking" | "green" | "red" | "amber";
-type CheckId = "secure" | "crypto" | "indexeddb" | "health" | "websocket" | "ice" | "identity" | "build" | "nearby";
+type CheckId = "secure" | "crypto" | "indexeddb" | "health" | "websocket" | "ice" | "identity" | "build" | "nearby" | "storage";
 type CheckResult = { id: CheckId; title: string; status: CheckStatus; detail: string; measuredAt: number };
 
 const titles: Record<CheckId, string> = {
@@ -23,6 +25,7 @@ const titles: Record<CheckId, string> = {
   identity: "Browser identity",
   build: "Build information",
   nearby: "Nearby",
+  storage: "Persistent storage",
 };
 
 const initialResults = (): Record<CheckId, CheckResult> => Object.fromEntries(
@@ -46,24 +49,12 @@ export default function PreflightPage() {
   const runCheck = useCallback(async (id: CheckId): Promise<void> => {
     setRunning((previous) => new Set(previous).add(id));
     setResult(id, "checking", "Checking…");
-    let wakeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const task = runCheckTask(id);
-      const slow = new Promise<void>((resolve) => {
-        wakeTimer = setTimeout(() => {
-          setResult(id, "amber", "Waking up the server… retrying automatically");
-          resolve();
-        }, 3000);
-      });
-      const result = await Promise.race([
-        task,
-        slow.then(() => task),
-      ]);
+      const result = await runCheckTask(id, (detail) => setResult(id, "amber", detail));
       setResult(id, result.status, result.detail);
     } catch (error) {
       setResult(id, "red", error instanceof Error ? error.message : "Check failed");
     } finally {
-      if (wakeTimer) clearTimeout(wakeTimer);
       setRunning((previous) => {
         const next = new Set(previous);
         next.delete(id);
@@ -119,10 +110,15 @@ export default function PreflightPage() {
                 <div key={id} className="flex items-center justify-between gap-4 rounded-lg border border-zinc-800 p-4">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className={`h-2.5 w-2.5 rounded-full ${statusColor(check.status)}`} />
+                      <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full border-2 ring-2 ring-offset-2 ring-offset-zinc-900 ${statusColor(check.status)}`} />
                       <h2 className="font-medium">{check.title}</h2>
+                      <span className={`ml-1 font-mono text-xs font-semibold ${statusTextColor(check.status)}`}>{statusLabel(check.status)}</span>
                     </div>
-                    <p aria-live="polite" className="mt-1 break-words pl-5 text-sm text-zinc-400">{check.detail}</p>
+                    <p aria-live="polite" className="mt-1 break-words pl-5 text-sm text-zinc-400">
+                      {id === "nearby" && !useNearbyStore.getState().enabled
+                        ? <>Not checked. <Link href="/" className="text-violet-300 underline">Open Nearby</Link> to see your group id.</>
+                        : check.detail}
+                    </p>
                   </div>
                   <Button variant="outline" disabled={running.has(id)} onClick={() => void runCheck(id)}>
                     {running.has(id) ? "Checking…" : "Re-run"}
@@ -139,11 +135,11 @@ export default function PreflightPage() {
   );
 }
 
-async function runCheckTask(id: CheckId): Promise<{ status: CheckStatus; detail: string }> {
+async function runCheckTask(id: CheckId, onSlow: (detail: string) => void): Promise<{ status: CheckStatus; detail: string }> {
   if (id === "nearby") {
-    if (!useNearbyStore.getState().enabled) return { status: "amber", detail: "off" };
+    if (!useNearbyStore.getState().enabled) return { status: "amber", detail: "Not checked. Open Nearby to see your group id. /" };
     const nearby = useNearbyStore.getState();
-    return { status: "green", detail: `Group ${nearby.groupId ?? "pending"}; ${Object.keys(nearby.peers).length} device(s)` };
+    return { status: "green", detail: `Group ${(nearby.groupId ?? "pending").slice(0, 6)}; ${Object.keys(nearby.peers).length} device(s)` };
   }
   if (id === "secure") {
     const secure = window.isSecureContext && Boolean(globalThis.crypto?.subtle);
@@ -157,15 +153,21 @@ async function runCheckTask(id: CheckId): Promise<{ status: CheckStatus; detail:
     return { status: "green", detail: `${identity.algorithm} is available${identity.algorithm === "P-256" ? " (X25519 fallback)" : ""}` };
   }
   if (id === "indexeddb") return testIndexedDb();
-  if (id === "health") return testHealth();
-  if (id === "websocket") return testWebSocket();
+  if (id === "storage") {
+    const persisted = await navigator.storage?.persisted().catch(() => false) ?? false;
+    return persisted
+      ? { status: "green", detail: "Persistent storage: granted" }
+      : { status: "amber", detail: "Persistent storage: not granted. The browser may clear local data when space is low." };
+  }
+  if (id === "health") return testHealth(onSlow);
+  if (id === "websocket") return testWebSocket(onSlow);
   if (id === "ice") return testIce();
   if (id === "identity") {
     const identity = await loadExistingIdentity();
-    if (!identity) return { status: "amber", detail: "No identity yet" };
+    if (!identity) return { status: "amber", detail: "No identity yet. Sign in to load one" };
     return { status: "green", detail: `${identity.algorithm}; fingerprint ${identity.fingerprint.slice(0, 8)}` };
   }
-  const health = await fetchHealthWithRetry();
+  const health = await fetchHealthWithRetry(onSlow);
   const webSha = process.env.NEXT_PUBLIC_BUILD_SHA ?? "local";
   const webTime = process.env.NEXT_PUBLIC_BUILD_TIME ?? "unknown";
   const signalSha = typeof health.build?.sha === "string" ? health.build.sha : "unknown";
@@ -215,54 +217,75 @@ async function testIndexedDb(): Promise<{ status: CheckStatus; detail: string }>
 
 type HealthPayload = {
   db?: unknown;
+  region?: unknown;
+  _latencyMs?: number;
+  _slowFirstMs?: number;
   build?: { sha?: unknown; time?: unknown };
 };
 
-async function fetchHealthWithRetry(): Promise<HealthPayload> {
+async function fetchHealthWithRetry(onSlow: (detail: string) => void = () => undefined): Promise<HealthPayload> {
   const origin = new URL(publicConfig.NEXT_PUBLIC_API_URL).origin;
-  const deadline = Date.now() + 25_000;
-  let lastError = "Signal health request failed";
-  while (Date.now() < deadline) {
+  let lastError: unknown;
+  let slowFirstMs: number | undefined;
+  for (let attempt = 0; attempt < MAX_CHECK_ATTEMPTS; attempt += 1) {
+    const started = performance.now();
     try {
-      const response = await fetch(`${origin}/health`, { cache: "no-store", signal: AbortSignal.timeout(7000) });
+      const response = await fetch(`${origin}/api/status`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const elapsed = Math.round(performance.now() - started);
+      if (elapsed > 3000) {
+        slowFirstMs ??= elapsed;
+        onSlow(`Slow response (${elapsed} ms), possibly a cold start. Re-measuring once…`);
+        if (attempt < 2) { await sleep(1000 * 2 ** attempt); continue; }
+      }
       const body: unknown = await response.json();
       if (!body || typeof body !== "object") throw new Error("Health response was invalid");
       const value = body as HealthPayload;
-      if (value.db === "up") return value;
-      if (value.db === "waking") lastError = "Database is waking up";
-      else if (value.db === "down") return value;
-      else if (!response.ok) lastError = "Signal health request failed";
-      else return value;
+      if (response.status >= 400) throw new Error(classifyRequestFailure({ corsProbeResolved: false, websocketReachable: false, httpStatus: response.status }));
+      if (value.db === "up" || value.db === "down") return { ...value, _latencyMs: elapsed, ...(slowFirstMs ? { _slowFirstMs: slowFirstMs } : {}) };
+      if (value.db === "waking") lastError = new Error("Database is waking up");
+      else return { ...value, _latencyMs: elapsed, ...(slowFirstMs ? { _slowFirstMs: slowFirstMs } : {}) };
     } catch (error) {
-      lastError = error instanceof Error ? error.message : lastError;
+      lastError = error;
+      if (error instanceof TypeError) break;
     }
-    await sleep(1000);
+    if (attempt < 2) await sleep(1000 * 2 ** attempt);
   }
-  throw new Error(lastError);
+    if (lastError instanceof Error && (lastError.name === "TimeoutError" || lastError.name === "AbortError")) {
+      throw new Error(classifyRequestFailure({ corsProbeResolved: false, websocketReachable: false, timedOut: true }));
+    }
+  if (lastError instanceof TypeError) {
+    const probe = await fetch(`${origin}/api/status`, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(3000) }).then(() => true, () => false);
+    const wsReachable = probe ? false : await pingWebSocket().then(() => true, () => false);
+    throw new Error(classifyRequestFailure({ corsProbeResolved: probe, websocketReachable: wsReachable }));
+  }
+  throw lastError instanceof Error ? lastError : new Error("Signal API request failed");
 }
 
-async function testHealth(): Promise<{ status: CheckStatus; detail: string }> {
+async function testHealth(onSlow: (detail: string) => void): Promise<{ status: CheckStatus; detail: string }> {
   const started = performance.now();
-  const health = await fetchHealthWithRetry();
+  const health = await fetchHealthWithRetry(onSlow);
   const latency = Math.round(performance.now() - started);
   const db = health.db;
   const dbStatus = db === "up" ? "green" : db === "waking" ? "amber" : "red";
   const state = db === "up" ? "database up" : `database ${String(db)}`;
-  return { status: dbStatus, detail: `/health ${latency} ms; ${state}` };
+  const region = typeof health.region === "string" ? `; region ${health.region}` : "";
+  const cold = typeof (health as HealthPayload & { _slowFirstMs?: number })._slowFirstMs === "number" ? `; first request was slow (cold start)` : "";
+  const warmLatency = typeof (health as HealthPayload & { _latencyMs?: number })._latencyMs === "number"
+    ? (health as HealthPayload & { _latencyMs: number })._latencyMs
+    : latency;
+  return { status: dbStatus, detail: `/api/status ${warmLatency} ms; ${state}${region}${cold}` };
 }
 
-async function testWebSocket(): Promise<{ status: CheckStatus; detail: string }> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const latency = await pingWebSocket();
-      return { status: "green", detail: `Ping/pong ${latency} ms` };
-    } catch (error) {
-      lastError = error;
-      await sleep(500 * (attempt + 1));
-    }
+async function testWebSocket(onSlow: (detail: string) => void): Promise<{ status: CheckStatus; detail: string }> {
+  let latency: number;
+  try { latency = await pingWebSocket(); }
+  catch (error) { throw error instanceof Error ? error : new Error("WebSocket ping failed"); }
+  if (latency > 3000) {
+    onSlow(`Slow response (${latency} ms), possibly a cold start. Re-measuring once…`);
+    const warm = await pingWebSocket();
+    return { status: warm > 3000 ? "amber" : "green", detail: `Ping/pong ${warm} ms${warm <= 3000 ? "; first request was slow (cold start)" : "; still slow"}` };
   }
-  throw lastError instanceof Error ? lastError : new Error("WebSocket ping failed");
+  return { status: "green", detail: `Ping/pong ${latency} ms` };
 }
 
 function pingWebSocket(): Promise<number> {
@@ -327,12 +350,8 @@ async function testIce(): Promise<{ status: CheckStatus; detail: string }> {
   return { status: "green", detail: `Gathered ${shown.join(", ")}; relay is available` };
 }
 
-function statusColor(status: CheckStatus): string {
-  if (status === "green") return "bg-emerald-400";
-  if (status === "red") return "bg-rose-400";
-  if (status === "amber") return "bg-amber-400 animate-pulse";
-  return "bg-zinc-500 animate-pulse";
-}
+function statusColor(status: CheckStatus): string { return statusClass(status); }
+function statusTextColor(status: CheckStatus): string { return status === "green" ? "text-emerald-300" : status === "red" ? "text-rose-300" : "text-amber-300"; }
 
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 B";

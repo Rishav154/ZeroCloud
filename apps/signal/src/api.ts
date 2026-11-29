@@ -11,7 +11,7 @@ import type { Pool } from "pg";
 import { z } from "zod";
 import { requireSession, createSessionToken } from "./auth/session.js";
 import type { WorkspaceHub } from "./workspaceHub.js";
-import { loginBodySchema, registerBodySchema } from "./auth/schemas.js";
+import { changePasswordBodySchema, loginBodySchema, preloginBodySchema, registerBodySchema } from "./auth/schemas.js";
 import {
   acceptInviteBodySchema,
   createInviteBodySchema,
@@ -23,6 +23,8 @@ import {
 } from "./workspaces/schemas.js";
 import type { WorkspaceMemberDirectory } from "@zerocloud/shared";
 import { logger } from "./logging.js";
+
+const dummyAuthHash = argon2.hash("zerocloud-invalid-login-dummy-secret", { type: argon2.argon2id });
 
 export type ApiConfig = {
   JWT_SECRET: string;
@@ -137,9 +139,30 @@ export function createApiRouter(
       );
     },
   });
+  const preloginLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many prelogin attempts"),
+  });
+  const backupIpLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+  const userWindows = new Map<string, { start: number; count: number }>();
+  function perUserLimit(limit: number, windowMs: number, message: string) {
+    return (request: Request, response: Response, next: NextFunction): void => {
+      const userId = (response.locals as { authUserId?: string }).authUserId;
+      if (!userId) { errorResponse(response, 401, "UNAUTHORIZED", "Authentication required"); return; }
+      const key = `${request.path}:${userId}`;
+      const now = Date.now();
+      const current = userWindows.get(key);
+      if (!current || now - current.start >= windowMs) userWindows.set(key, { start: now, count: 1 });
+      else if (current.count >= limit) { errorResponse(response, 429, "RATE_LIMITED", message); return; }
+      else current.count += 1;
+      next();
+    };
+  }
 
   const authRouter = Router();
-  authRouter.use(authLimiter);
 
   type RotationMember = {
     user_id: string;
@@ -318,7 +341,17 @@ export function createApiRouter(
     response.json({ version: outcome.version, needsRotation: false });
   }
 
-  authRouter.post("/register", async (request, response) => {
+  authRouter.post("/prelogin", preloginLimiter, async (request, response) => {
+    const body = validatedBody(preloginBodySchema, request, response);
+    if (!body) return;
+    const result = await pool.query<{ kdf_iterations: number }>(
+      "SELECT kdf_iterations FROM users WHERE email = $1",
+      [normalizedEmail(body.email)],
+    );
+    response.json({ kdfIterations: result.rows[0]?.kdf_iterations ?? 600_000, kdfVersion: 1 });
+  });
+
+  authRouter.post("/register", authLimiter, async (request, response) => {
     const body = validatedBody(registerBodySchema, request, response);
     if (!body) return;
     const publicKey = getRawPublicKey(body.publicKey, body.keyAlg);
@@ -341,14 +374,20 @@ export function createApiRouter(
       );
       return;
     }
+    if (body.backup.alg !== body.keyAlg || body.backup.fingerprint !== fingerprint || body.backup.version !== 1 || Buffer.from(body.backup.blob, "base64").toString("base64") !== body.backup.blob || Buffer.from(body.backup.blob, "base64").length > 2048) {
+      errorResponse(response, 400, "INVALID_BACKUP", "Identity backup is invalid");
+      return;
+    }
     const userId = randomUUID();
-    const passwordHash = await argon2.hash(body.password, {
+    const passwordHash = await argon2.hash(body.authSecret, {
       type: argon2.argon2id,
     });
+    const client = await pool.connect();
     try {
-      await pool.query(
-        `INSERT INTO users (id, email, display_name, password_hash, public_key, key_alg, fingerprint)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO users (id, email, display_name, password_hash, public_key, key_alg, fingerprint, kdf_iterations)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [
           userId,
           normalizedEmail(body.email),
@@ -357,9 +396,16 @@ export function createApiRouter(
           publicKey,
           body.keyAlg,
           fingerprint,
+          body.kdfIterations,
         ],
       );
+      await client.query(
+        `INSERT INTO identity_backups (user_id, alg, fingerprint, blob, version) VALUES ($1, $2, $3, $4, $5)`,
+        [userId, body.backup.alg, body.backup.fingerprint, body.backup.blob, body.backup.version],
+      );
+      await client.query("COMMIT");
     } catch (error) {
+      await client.query("ROLLBACK");
       const constraint = uniqueViolation(error);
       if (constraint === "users_email_key") {
         errorResponse(
@@ -371,17 +417,14 @@ export function createApiRouter(
         return;
       }
       if (constraint === "users_fingerprint_key") {
-        errorResponse(
-          response,
-          409,
-          "IDENTITY_ALREADY_BOUND",
-          "This browser identity is already bound to an account",
-        );
+        errorResponse(response, 409, "IDENTITY_CONFLICT", "Could not create account with this identity");
         return;
       }
       throw error;
+    } finally {
+      client.release();
     }
-    const accessToken = await createSessionToken(userId, config.JWT_SECRET);
+    const accessToken = await createSessionToken(userId, config.JWT_SECRET, 0);
     response.status(201).json({
       accessToken,
       user: {
@@ -394,7 +437,7 @@ export function createApiRouter(
     });
   });
 
-  authRouter.post("/login", async (request, response) => {
+  authRouter.post("/login", authLimiter, async (request, response) => {
     const body = validatedBody(loginBodySchema, request, response);
     if (!body) return;
     const result = await pool.query<{
@@ -404,15 +447,21 @@ export function createApiRouter(
       password_hash: string;
       fingerprint: string;
       key_alg: "X25519" | "P-256";
+      kdf_iterations: number;
+      token_version: number;
+      public_key: Buffer;
+      has_backup: boolean;
     }>(
-      `SELECT id, email, display_name, password_hash, fingerprint, key_alg
-       FROM users WHERE email = $1`,
+      `SELECT u.id, u.email, u.display_name, u.password_hash, u.fingerprint, u.key_alg,
+              u.kdf_iterations, u.token_version, u.public_key,
+              EXISTS (SELECT 1 FROM identity_backups b WHERE b.user_id = u.id) AS has_backup
+       FROM users u WHERE u.email = $1`,
       [normalizedEmail(body.email)],
     );
     const user = result.rows[0];
     const valid = user
-      ? await argon2.verify(user.password_hash, body.password)
-      : false;
+      ? await argon2.verify(user.password_hash, body.authSecret)
+      : await argon2.verify(await dummyAuthHash, body.authSecret);
     if (!user || !valid) {
       errorResponse(
         response,
@@ -422,7 +471,7 @@ export function createApiRouter(
       );
       return;
     }
-    const accessToken = await createSessionToken(user.id, config.JWT_SECRET);
+    const accessToken = await createSessionToken(user.id, config.JWT_SECRET, user.token_version);
     response.json({
       accessToken,
       user: {
@@ -432,11 +481,77 @@ export function createApiRouter(
         fingerprint: user.fingerprint,
         keyAlg: user.key_alg,
       },
+      hasBackup: user.has_backup,
+      kdfIterations: user.kdf_iterations,
+      publicKey: user.public_key.toString("base64"),
+      keyAlg: user.key_alg,
+      fingerprint: user.fingerprint,
     });
   });
 
   router.use("/auth", authRouter);
   router.use(session);
+  router.use(async (_request, response, next) => {
+    const userId = authenticatedUserId(response);
+    const result = await pool.query<{ token_version: number }>("SELECT token_version FROM users WHERE id = $1", [userId]);
+    const sessionVersion = (response.locals as { tokenVersion?: number }).tokenVersion;
+    if (!result.rows[0] || result.rows[0].token_version !== sessionVersion) {
+      errorResponse(response, 401, "UNAUTHORIZED", "Invalid or expired session");
+      return;
+    }
+    next();
+  });
+
+  router.get("/identity-backup", backupIpLimiter, perUserLimit(10, 60 * 60_000, "Too many identity backup requests"), async (_request, response) => {
+    const result = await pool.query<{ alg: "X25519" | "P-256"; fingerprint: string; blob: string; version: number }>(
+      "SELECT alg, fingerprint, blob, version FROM identity_backups WHERE user_id = $1",
+      [authenticatedUserId(response)],
+    );
+    const backup = result.rows[0];
+    if (!backup) { errorResponse(response, 404, "BACKUP_NOT_FOUND", "Identity backup is unavailable"); return; }
+    response.json(backup);
+  });
+
+  router.post("/auth/change-password", perUserLimit(5, 60 * 60_000, "Too many password change attempts"), async (request, response) => {
+    const body = validatedBody(changePasswordBodySchema, request, response);
+    if (!body) return;
+    const userId = authenticatedUserId(response);
+    if (Buffer.from(body.newBackup.blob, "base64").toString("base64") !== body.newBackup.blob || Buffer.from(body.newBackup.blob, "base64").length > 2048) {
+      errorResponse(response, 400, "INVALID_BACKUP", "Identity backup is invalid");
+      return;
+    }
+    const current = await pool.query<{ password_hash: string; kdf_iterations: number; token_version: number; key_alg: "X25519" | "P-256"; fingerprint: string }>(
+      "SELECT password_hash, kdf_iterations, token_version, key_alg, fingerprint FROM users WHERE id = $1",
+      [userId],
+    );
+    const user = current.rows[0];
+    if (!user || !await argon2.verify(user.password_hash, body.oldAuthSecret)) {
+      errorResponse(response, 401, "INVALID_CREDENTIALS", "Current password is incorrect");
+      return;
+    }
+    if (body.newBackup.alg !== user.key_alg || body.newBackup.fingerprint !== user.fingerprint) {
+      errorResponse(response, 400, "INVALID_BACKUP", "Identity backup is invalid");
+      return;
+    }
+    const passwordHash = await argon2.hash(body.newAuthSecret, { type: argon2.argon2id });
+    const client = await pool.connect();
+    let newVersion = user.token_version + 1;
+    try {
+      await client.query("BEGIN");
+      const updated = await client.query<{ token_version: number }>("UPDATE users SET password_hash = $2, kdf_iterations = $3, token_version = token_version + 1 WHERE id = $1 RETURNING token_version", [userId, passwordHash, body.newKdfIterations]);
+      newVersion = updated.rows[0]?.token_version ?? newVersion;
+      const updatedBackup = await client.query("UPDATE identity_backups SET alg = $2, fingerprint = $3, blob = $4, version = $5, updated_at = now() WHERE user_id = $1", [userId, body.newBackup.alg, body.newBackup.fingerprint, body.newBackup.blob, body.newBackup.version]);
+      if (updatedBackup.rowCount !== 1) throw new Error("Identity backup row is missing");
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    const accessToken = await createSessionToken(userId, config.JWT_SECRET, newVersion);
+    response.json({ accessToken, kdfIterations: body.newKdfIterations });
+  });
 
   router.get("/me", async (request, response) => {
     const result = await pool.query<{

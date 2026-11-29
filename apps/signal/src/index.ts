@@ -56,11 +56,15 @@ async function start(): Promise<void> {
   app.use(cors({ origin: config.ALLOWED_ORIGIN }));
   app.use(helmet());
   app.use(express.json({ limit: "64kb" }));
-  app.use("/api", createApiRouter(pool, config, workspaceHub));
-  app.get("/health", createHealthHandler(databaseHealth, {
+  const serverRegion = process.env.RENDER_REGION ?? process.env.SERVER_REGION;
+  const statusHandler = createHealthHandler(databaseHealth, {
     BUILD_SHA: buildInfo.sha,
     BUILD_TIME: buildInfo.time,
-  }, startedAt, Date.now, anonymousNearby.counts));
+    ...(serverRegion ? { REGION: serverRegion } : {}),
+  }, startedAt, Date.now, anonymousNearby.counts);
+  app.get("/health", statusHandler);
+  app.get("/api/status", statusHandler);
+  app.use("/api", createApiRouter(pool, config, workspaceHub));
 
   const requestErrorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
     void _next;

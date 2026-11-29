@@ -3,13 +3,14 @@ import type { NextFunction, Request, Response } from "express";
 
 const ISSUER = "zerocloud";
 
-export type VerifiedSession = { userId: string; expiresAt: number };
+export type VerifiedSession = { userId: string; expiresAt: number; tokenVersion: number };
 
 export async function createSessionToken(
   userId: string,
   secret: string,
+  tokenVersion = 0,
 ): Promise<string> {
-  return new SignJWT({})
+  return new SignJWT({ tokenVersion })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer(ISSUER)
     .setSubject(userId)
@@ -30,7 +31,12 @@ export async function verifySessionToken(
   if (typeof payload.sub !== "string" || typeof payload.exp !== "number") {
     throw new Error("Invalid session token");
   }
-  return { userId: payload.sub, expiresAt: payload.exp };
+  if (payload.tokenVersion !== undefined && (typeof payload.tokenVersion !== "number" || !Number.isInteger(payload.tokenVersion))) throw new Error("Invalid session token version");
+  return {
+    userId: payload.sub,
+    expiresAt: payload.exp,
+    tokenVersion: typeof payload.tokenVersion === "number" ? payload.tokenVersion : 0,
+  };
 }
 
 export function requireSession(secret: string) {
@@ -57,6 +63,7 @@ export function requireSession(secret: string) {
       return;
     }
     response.locals.authUserId = session.userId;
+    response.locals.tokenVersion = session.tokenVersion;
     next();
   };
 }

@@ -43,7 +43,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open <http://localhost:3000/register> to create an account. Account registration is tied to the identity key in that browser's IndexedDB. Sign in from that same browser profile, then create and open workspaces at <http://localhost:3000/workspaces>. The API and signalling server run on port `4000`.
+Open <http://localhost:3000/register> to create an account. Registration creates a fresh identity and an encrypted backup protected by the account password. The identity is cached in IndexedDB; signing in on another browser restores it automatically. Several accounts can keep separate identities in one browser profile. Then create and open workspaces at <http://localhost:3000/workspaces>. The API and signalling server run on port `4000`.
 
 The required local environment values are `DATABASE_URL`, `ALLOWED_ORIGIN`, `WEB_ORIGIN`, and `JWT_SECRET`. `DIRECT_DATABASE_URL` should point to the direct PostgreSQL connection and is used by migrations and backup/restore; locally it can equal `DATABASE_URL`. `JWT_SECRET` must be at least 32 characters. Set `NEXT_PUBLIC_WEB_ORIGIN` to the browser-visible equivalent of `WEB_ORIGIN` for invite URLs. The browser uses `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:4000/api`). `TEST_DATABASE_URL` must point to the separate `zerocloud_test` database.
 
@@ -53,13 +53,23 @@ The Postgres initialization script creates `zerocloud_test` when a new named vol
 docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" zerocloud_test'
 ```
 
-## Accounts and identity binding
+## Accounts and identity recovery
 
-Registration sends the account email, display name, password, identity public key, algorithm, and SHA-256 fingerprint. The server hashes passwords with Argon2id and independently recomputes the fingerprint. The private identity key remains in IndexedDB and is never sent to the server. A fingerprint can register only one account. The server does not prove private-key possession during registration; peers confirm key agreement through the Phase 4 handshake.
+The browser normalizes the password with NFKC and the email by trimming and lowercasing it. PBKDF2-HMAC-SHA-256 derives a 256-bit master key using the account salt below; HKDF separates the authentication secret from the identity-backup key. The server receives only the 43-character base64url authentication secret and hashes it with Argon2id. The raw password is not sent.
 
-Login returns the registered fingerprint. The browser compares it to its local identity before saving the session. A mismatch blocks login with **This account is bound to a different device identity**. There is no identity rebinding, backup, password reset, or account recovery in this phase. Clearing site data or resetting the identity permanently loses access to that account's workspaces.
+| Derived value | KDF | Use |
+| --- | --- | --- |
+| Master key | PBKDF2-HMAC-SHA-256; 600,000 iterations; salt `SHA-256("zerocloud/v1/kdf-salt" || normalizedEmail)` | Input key for HKDF |
+| `authSecret` | HKDF-SHA-256, info `zerocloud/v1/auth`, 32 bytes | Sent to the server; stored only as an Argon2id hash |
+| Backup key | HKDF-SHA-256, info `zerocloud/v1/identity-backup`, 32 bytes | Imported as non-extractable AES-GCM-256 key in the browser |
 
-Sessions are HS256 JWTs with a 12-hour expiry. The browser keeps the token in memory and `sessionStorage` so a page reload preserves the session until the tab is closed or the token expires. JavaScript running through an XSS vulnerability can read a `sessionStorage` token; this is a deliberate trade-off for this phase. The server never logs passwords or tokens.
+Registration derives these values, creates a fresh X25519 identity (P-256 fallback), seals its PKCS8 private key under the backup key, and reimports the key as non-extractable. The account, public identity, and ciphertext backup are created in one server transaction. The browser saves the identity only after that succeeds. Login calls `POST /api/auth/prelogin`, derives the secret using the account's stored iteration count, then calls `POST /api/auth/login`. If the fingerprint is already in IndexedDB it becomes active; otherwise the browser fetches `GET /api/identity-backup`, decrypts and verifies it, then restores the same fingerprint. Password changes decrypt and reseal the backup and atomically replace the secret hash and backup; old session tokens are rejected by `token_version`.
+
+The IndexedDB identity store is keyed by fingerprint and has an active-account pointer. Upgrade from the earlier single identity slot moves its entry into the keyed store. Signing out clears only the pointer; **Sign out and remove my identity from this browser** removes only the current account's key. Nearby's anonymous device key remains separate. After login the browser requests persistent storage; browser policy may still decline it.
+
+Security limits: backup confidentiality depends on password strength. A server breach exposes ciphertext and Argon2id hashes that can be attacked offline against the PBKDF2 derivation at the stored work factor. A malicious server that serves altered JavaScript could capture the password, as with other web applications. Forgetting the password means the identity cannot be recovered until a password reset flow exists. Restoring copies the same identity onto the new device; it does not create a per-device identity. Accounts created before this change cannot use the new password scheme and must be recreated; no legacy migration is provided. The server still does not prove private-key possession during registration; peers confirm key agreement through the Phase 4 handshake.
+
+Sessions are HS256 JWTs with a 12-hour expiry and a token version. The browser keeps the token in memory and `sessionStorage` so a page reload preserves the session until the tab is closed or the token expires. JavaScript running through an XSS vulnerability can read a `sessionStorage` token.
 
 ## Workspaces and key flow
 
@@ -73,8 +83,11 @@ Run migrations with `pnpm db:migrate`. Numbered SQL files under `apps/signal/mig
 
 | Method   | Path                                    | Purpose                                                                          |
 | -------- | --------------------------------------- | -------------------------------------------------------------------------------- |
-| `POST`   | `/api/auth/register`                    | Create an account bound to the submitted browser identity                        |
-| `POST`   | `/api/auth/login`                       | Verify credentials and return a 12-hour session token and registered fingerprint |
+| `POST`   | `/api/auth/prelogin`                    | Return the account KDF version and iteration count                               |
+| `POST`   | `/api/auth/register`                    | Create an account and encrypted identity backup atomically                       |
+| `POST`   | `/api/auth/login`                       | Verify derived credentials and return the registered identity metadata           |
+| `GET`    | `/api/identity-backup`                  | Return the authenticated caller's encrypted identity backup                      |
+| `POST`   | `/api/auth/change-password`             | Replace credentials and encrypted backup; invalidate older sessions              |
 | `GET`    | `/api/me`                               | Return the authenticated account and identity                                    |
 | `POST`   | `/api/workspaces`                       | Create a workspace, owner membership, and self-wrapped key in one transaction    |
 | `GET`    | `/api/workspaces`                       | List the caller's workspaces with role and sealed names                          |
@@ -87,7 +100,7 @@ Run migrations with `pnpm db:migrate`. Numbered SQL files under `apps/signal/mig
 | `PATCH`  | `/api/workspaces/:id/members/:userId`   | Change a member to editor or viewer (owner only)                                 |
 | `DELETE` | `/api/workspaces/:id/members/:userId`   | Remove a member and delete wrapped keys (owner only)                             |
 
-Request bodies and path parameters are validated with Zod. Responses use `{ "error": { "code": "...", "message": "..." } }`. Authentication endpoints are rate limited to 10 requests per minute per IP. Helmet sets HTTP security headers, and CORS is restricted to `ALLOWED_ORIGIN`.
+Request bodies and path parameters are validated with Zod. Responses use `{ "error": { "code": "...", "message": "..." } }`. Prelogin is rate limited to 30 requests/minute per IP; registration and login to 10/minute per IP; backup reads to 10/hour per account and 30/hour per IP; password changes to 5/hour per account. Helmet sets HTTP security headers, and CORS is restricted to `ALLOWED_ORIGIN`.
 
 ## Cryptographic design
 
@@ -211,7 +224,8 @@ To test Checkpoint B, join the same workspace from two authenticated browser pro
 
 Run `pnpm test`, `pnpm typecheck`, and `pnpm lint`. API tests use `TEST_DATABASE_URL` and truncate tables between tests; never point it at a development or production database. Workspace crypto tests use Node WebCrypto and cover X25519/P-256 wrapping, self-wrap, wrong recipients, AAD tampering, sealed names, and invite-key sealing with correct and incorrect secrets.
 
-- No key recovery, key backup, password reset, email verification, or multi-device identity.
+- Identity backups are password-derived ciphertext. There is no password reset or recovery-key flow; older accounts must be recreated, and restoring copies the same identity onto another device.
+- The server never receives plaintext private identity keys, but a database breach exposes encrypted backups and Argon2id hashes for offline guessing. A compromised deployment can serve JavaScript that captures passwords.
 - Chat is protected by DTLS and the transport session only, not by the workspace key.
 - Registration binds the submitted public key but does not prove private-key possession.
 - JWTs in `sessionStorage` are exposed to JavaScript executing through XSS.
@@ -232,7 +246,7 @@ pnpm build
 
 ## Phase 8: deployment and demo preflight
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the Vercel + Render + Neon deployment, secret/public environment table, startup migrations, backups, rollback policy, and troubleshooting. The `/preflight` page checks secure context, browser crypto and storage, signal/health latency, database wake state, ICE candidate types, local identity, and build identifiers. The copyable report contains only status/version information and a shortened identity fingerprint.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the Vercel + Render + Neon deployment, secret/public environment table, startup migrations, backups, rollback policy, and troubleshooting. The `/preflight` page checks secure context, browser crypto and storage, `/api/status` latency and database state, ICE candidate types, local identity, persistent storage, and build identifiers. It retries at most three times per check and distinguishes likely CORS failures from browser content blockers. Brave Shields and similar extensions can block the signal host; try a private window or turn off Shields for this site. Render continues to use `/health` for its health check. The copyable report contains only status/version information and a shortened identity fingerprint.
 
 ```mermaid
 flowchart LR

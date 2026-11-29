@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../../../components/ui/button";
-import { loadLocalIdentity, type LocalIdentity } from "../../../lib/auth/api";
+import { changeAccountPassword, loadLocalIdentity } from "../../../lib/auth/api";
 import { useAuthStore } from "../../../lib/auth/session";
 import { resetIdentity } from "../../../lib/identity/identityStore";
 
@@ -15,16 +15,22 @@ function formatFingerprint(value: string): string {
 export default function SecuritySettingsPage() {
   const router = useRouter();
   const clearSession = useAuthStore((state) => state.clearSession);
-  const [identity, setIdentity] = useState<LocalIdentity | null>(null);
+  const user = useAuthStore((state) => state.user);
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const setSession = useAuthStore((state) => state.setSession);
+  const [identity, setIdentity] = useState<Awaited<ReturnType<typeof loadLocalIdentity>>>(null);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [storage, setStorage] = useState<string>("Checking browser storage…");
   const [copied, setCopied] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
   const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
-    void loadLocalIdentity()
+    void loadLocalIdentity(user?.fingerprint)
       .then((value) => { if (active) setIdentity(value); })
       .catch(() => { if (active) setIdentityError("Could not load this browser’s identity."); });
     void (async () => {
@@ -42,7 +48,7 @@ export default function SecuritySettingsPage() {
       active = false;
       if (copyTimer.current) clearTimeout(copyTimer.current);
     };
-  }, []);
+  }, [user?.fingerprint]);
 
   async function copyFingerprint(): Promise<void> {
     if (!identity) return;
@@ -57,14 +63,39 @@ export default function SecuritySettingsPage() {
   }
 
   async function removeIdentity(): Promise<void> {
-    const confirmed = window.confirm("Remove this browser identity? Accounts and workspaces bound to it will no longer be accessible from this browser. This cannot be undone.");
+    const confirmed = window.confirm("You can restore it by signing in again with your password.");
     if (!confirmed) return;
     try {
-      await resetIdentity();
+      await resetIdentity(user?.fingerprint);
       clearSession();
       router.replace("/login");
     } catch {
       setResetError("Could not remove the identity. Try again.");
+    }
+  }
+
+  async function updatePassword(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setPasswordMessage(null);
+    setPasswordError(null);
+    if (!user || !accessToken) { setPasswordError("Sign in again to change your password."); return; }
+    const form = new FormData(formElement);
+    setPasswordBusy(true);
+    try {
+      const token = await changeAccountPassword({
+        accessToken,
+        user,
+        currentPassword: String(form.get("currentPassword") ?? ""),
+        newPassword: String(form.get("newPassword") ?? ""),
+      });
+      setSession({ accessToken: token, user });
+      formElement.reset();
+      setPasswordMessage("Password changed. Other sessions have been signed out.");
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : "Could not change password.");
+    } finally {
+      setPasswordBusy(false);
     }
   }
 
@@ -91,22 +122,28 @@ export default function SecuritySettingsPage() {
 
         <section aria-labelledby="recovery-heading" className="border-b border-zinc-800 py-6">
           <h2 id="recovery-heading" className="text-base font-medium">Recovery</h2>
-          <p className="mt-2 text-sm text-amber-200">Not available. This identity is stored only in this browser; clearing site data can lock you out of bound workspaces.</p>
+          <p className="mt-2 text-sm text-zinc-400">Your password protects an encrypted backup. Sign in again on another browser to restore the same identity.</p>
         </section>
 
         <section aria-labelledby="storage-heading" className="border-b border-zinc-800 py-6">
           <h2 id="storage-heading" className="text-base font-medium">Persistent storage</h2>
-          <p className="mt-2 text-sm text-zinc-400">{storage}</p>
+          <p className="mt-2 text-sm text-zinc-400">Persistent storage: {storage.includes("enabled") ? "granted" : "not granted"}. {storage}</p>
         </section>
 
         <section aria-labelledby="password-heading" className="border-b border-zinc-800 py-6">
           <h2 id="password-heading" className="text-base font-medium">Password</h2>
-          <p className="mt-2 text-sm text-zinc-400">Password changes are not available yet.</p>
+          <form className="mt-4 space-y-4" onSubmit={(event) => void updatePassword(event)}>
+            <label className="block text-sm text-zinc-300">Current password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="currentPassword" type="password" autoComplete="current-password" required /></label>
+            <label className="block text-sm text-zinc-300">New password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="newPassword" type="password" autoComplete="new-password" minLength={12} required /></label>
+            {passwordError && <p role="alert" className="text-sm text-rose-300">{passwordError}</p>}
+            {passwordMessage && <p role="status" className="text-sm text-emerald-300">{passwordMessage}</p>}
+            <Button type="submit" variant="outline" disabled={passwordBusy}>{passwordBusy ? "Updating password…" : "Change password"}</Button>
+          </form>
         </section>
 
         <section aria-labelledby="remove-heading" className="py-6">
           <h2 id="remove-heading" className="text-base font-medium">Remove identity from this browser</h2>
-          <p className="mt-2 text-sm text-zinc-400">This removes the identity and pinned verification fingerprints saved here.</p>
+          <p className="mt-2 text-sm text-zinc-400">You can restore it by signing in again with your password.</p>
           {resetError && <p role="alert" className="mt-3 text-sm text-rose-300">{resetError}</p>}
           <Button type="button" variant="outline" className="mt-4 min-h-11 border-rose-900 text-rose-200 hover:bg-rose-950" onClick={() => void removeIdentity()}>Remove identity</Button>
         </section>

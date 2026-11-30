@@ -82,6 +82,7 @@ jobs:
       ALLOWED_ORIGIN: http://localhost:3000
       WEB_ORIGIN: http://localhost:3000
       JWT_SECRET: local-smoke-test-secret-with-at-least-32-chars
+      NEARBY_SECRET: local-smoke-nearby-secret-with-at-least-32-chars
       ICE_MODE: static
       STUN_URLS: stun:stun.l.google.com:19302
     steps:

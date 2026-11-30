@@ -82,6 +82,9 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
       </nav>
 
       {children}
+      <footer className="zc-footer" aria-label="Legal">
+        <Link href="/privacy">Privacy</Link><span aria-hidden="true">·</span><Link href="/terms">Terms</Link>
+      </footer>
     </div>
   );
 }

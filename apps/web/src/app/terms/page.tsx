@@ -1,0 +1,34 @@
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Terms of Service | ZeroCloud",
+  description: "Terms for using ZeroCloud Nearby and encrypted workspaces.",
+};
+
+export default function TermsPage() {
+  return (
+    <main className="zc-page zc-legal-page">
+      <header className="zc-page-heading zc-legal-heading">
+        <div><p className="zc-eyebrow">ZEROCLOUD · LEGAL</p><h1>Terms of service</h1></div>
+        <p className="zc-legal-updated">Effective: [add date]</p>
+      </header>
+      <p className="zc-legal-lead">These draft terms cover use of ZeroCloud. Complete the bracketed business and legal details and have the final terms reviewed before relying on them.</p>
+
+      <section><h2>1. Agreement and operator</h2><p>These terms are an agreement between you and <strong>[legal name of operator]</strong> (“ZeroCloud,” “we,” “us”). By accessing or using ZeroCloud, you agree to these terms. If you do not agree, do not use the service. You must have authority to accept these terms for any organization on whose behalf you use ZeroCloud.</p></section>
+      <section><h2>2. The service</h2><p>ZeroCloud provides anonymous Nearby discovery, peer-to-peer file and text exchange, and account-based encrypted workspaces. Features may change, be unavailable, or be discontinued. We do not promise uninterrupted availability, successful peer connections, or preservation of content.</p></section>
+      <section><h2>3. Eligibility and accounts</h2><p>You must be at least <strong>[minimum age]</strong> and legally able to enter into this agreement. Keep account details accurate, protect your credentials and devices, and promptly tell us about suspected account misuse at <a href="mailto:[support email]">[support email]</a>. You are responsible for activity through your account and for maintaining access to your ZeroCloud password and identity backup. We may suspend access to protect the service, users, or the security of an account.</p></section>
+      <section><h2>4. Your content and sharing</h2><p>You retain rights to content you submit or exchange. You grant ZeroCloud only the limited right to process it as needed to operate, secure, and support the service. You are responsible for having the rights and permissions needed to upload, send, receive, or share content. You choose who to connect with and invite. Recipients may retain, copy, or redistribute content they can access.</p></section>
+      <section><h2>5. Acceptable use</h2><p>You may not use ZeroCloud to violate law or another person’s rights; distribute malware or unlawful material; harass, threaten, or exploit others; attempt unauthorized access or interfere with the service; circumvent security or rate limits; or use the service to send content without required consent. Do not use Nearby or workspace features to share files you are not authorized to distribute.</p></section>
+      <section><h2>6. Encryption and risk</h2><p>ZeroCloud encrypts workspace secrets and file content in the browser, but encryption is not a guarantee against every risk. Keep your devices and browser secure, verify peer identities and safety words where offered, and share invites only with intended recipients. The service cannot recover a forgotten ZeroCloud password when it is needed to decrypt your identity backup. We do not control the devices, networks, or conduct of other users.</p></section>
+      <section><h2>7. Third-party services</h2><p>Some features rely on third parties, including Google sign-in and network relay or hosting providers. Their services may have separate terms and privacy practices. We are not responsible for third-party services, which may be subject to their own availability and terms.</p></section>
+      <section><h2>8. Suspension and termination</h2><p>You may stop using ZeroCloud at any time. We may suspend or terminate access for violations, security concerns, legal requirements, or discontinuation of the service. <strong>[Describe account and workspace deletion steps and any post-termination data retention.]</strong> Sections that by their nature should continue, including content responsibility, disclaimers, liability limits, and dispute terms, will survive termination.</p></section>
+      <section><h2>9. Warranty disclaimer</h2><p>To the extent permitted by law, ZeroCloud is provided “as is” and “as available,” without warranties of any kind, whether express, implied, or statutory, including merchantability, fitness for a particular purpose, title, and non-infringement. Some jurisdictions do not allow certain disclaimers, so parts of this section may not apply to you.</p></section>
+      <section><h2>10. Limitation of liability</h2><p>To the extent permitted by law, <strong>[legal name of operator]</strong> will not be liable for indirect, incidental, special, consequential, exemplary, or punitive damages, or for lost data, profits, or goodwill. Our total liability for claims relating to the service will not exceed <strong>[fee paid in the 12 months before the claim, or another locally enforceable cap]</strong>. Nothing in these terms limits liability that cannot lawfully be limited.</p></section>
+      <section><h2>11. Changes to these terms</h2><p>We may update these terms as the service or law changes. We will update the effective date and provide additional notice where required. Continued use after updated terms take effect means you accept them, to the extent permitted by law.</p></section>
+      <section><h2>12. Governing law and disputes</h2><p>These terms are governed by the laws of <strong>[jurisdiction]</strong>, excluding its conflict-of-law rules. The courts located in <strong>[venue]</strong> will have jurisdiction, except where mandatory consumer law provides otherwise. <strong>[Add any required consumer, arbitration, or dispute-resolution provisions after legal review.]</strong></p></section>
+      <section><h2>13. General</h2><p>If a provision is unenforceable, the remaining provisions remain in effect. A failure to enforce a provision is not a waiver. You may not transfer this agreement without our consent; we may assign it as part of a merger, reorganization, or asset transfer. These terms and any linked policies are the entire agreement about ZeroCloud unless applicable law says otherwise.</p></section>
+      <section><h2>14. Contact</h2><p>Questions about these terms: <a href="mailto:[support email]">[support email]</a>, <strong>[legal name of operator]</strong>, <strong>[postal address]</strong>.</p></section>
+      <aside className="zc-legal-draft-note"><strong>Publication checklist:</strong> Fill in operator name, support contact, age limit, deletion practices, liability cap, governing law and venue, and effective date. Have counsel adapt these terms to your business model and jurisdictions.</aside>
+    </main>
+  );
+}

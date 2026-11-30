@@ -78,13 +78,13 @@ export default function RegisterPage() {
               />
             </label>
             <label className="block text-sm text-zinc-300">
-              Password (at least 12 characters)
+              Password (at least 8 characters)
               <input
                 className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
                 name="password"
                 type="password"
                 autoComplete="new-password"
-                minLength={12}
+                minLength={8}
                 required
               />
               <span className="mt-1 block text-xs text-zinc-500">Your password also protects your encrypted identity, so choose a strong one.</span>

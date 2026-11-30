@@ -142,7 +142,7 @@ export default function SecuritySettingsPage() {
           <h2 id="password-heading" className="text-base font-medium">Password</h2>
           <form className="mt-4 space-y-4" onSubmit={(event) => void updatePassword(event)}>
             <label className="block text-sm text-zinc-300">Current password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="currentPassword" type="password" autoComplete="current-password" required /></label>
-            <label className="block text-sm text-zinc-300">New password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="newPassword" type="password" autoComplete="new-password" minLength={12} required /></label>
+            <label className="block text-sm text-zinc-300">New password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="newPassword" type="password" autoComplete="new-password" minLength={8} required /></label>
             {passwordError && <p role="alert" className="text-sm text-rose-300">{passwordError}</p>}
             {passwordMessage && <p role="status" className="text-sm text-emerald-300">{passwordMessage}</p>}
             <Button type="submit" variant="outline" disabled={passwordBusy}>{passwordBusy ? "Updating password…" : "Change password"}</Button>

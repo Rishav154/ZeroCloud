@@ -116,7 +116,7 @@ export function VaultAccessProvider({ children }: { children: ReactNode }) {
       <form className="space-y-4" onSubmit={(event) => void submit(event)}>
         {!vault && <p className="text-sm text-zinc-400">This password keeps your files end-to-end encrypted and lets you restore your account on a new device. You&apos;ll only be asked for it on a new device or after clearing browser data. We can&apos;t recover it for you.</p>}
         <label className="block text-sm text-zinc-300">ZeroCloud password
-          <span className="mt-1 flex gap-2"><input className="min-h-11 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" type={showPassword ? "text" : "password"} autoComplete="new-password" minLength={12} required value={password} onChange={(event) => setPassword(event.currentTarget.value)} /><Button type="button" variant="outline" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</Button></span>
+          <span className="mt-1 flex gap-2"><input className="min-h-11 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" type={showPassword ? "text" : "password"} autoComplete="new-password" minLength={8} required value={password} onChange={(event) => setPassword(event.currentTarget.value)} /><Button type="button" variant="outline" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</Button></span>
         </label>
         {progress && <p role="status" className="text-sm text-zinc-400">{progress}</p>}
         {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}

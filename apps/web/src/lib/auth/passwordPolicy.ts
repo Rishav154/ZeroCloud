@@ -17,7 +17,7 @@ const commonSet = new Set(COMMON_PASSWORD_BLOCKLIST.map((password) => password.t
 
 export function validatePassword(password: string): string | null {
   const normalized = password.normalize("NFKC");
-  if (normalized.length < 12) return "Use a password with at least 12 characters.";
+  if (normalized.length < 8) return "Use a password with at least 8 characters.";
   if (commonSet.has(normalized.toLowerCase())) return "Choose a less common password.";
   return null;
 }

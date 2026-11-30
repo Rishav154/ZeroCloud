@@ -105,7 +105,7 @@ sequenceDiagram
   participant I as Invite tab
   participant P as OAuth popup
   participant S as Signal service
-  I->>I: Keep invite secret in memory; create random 128-bit channel name
+  I->>I: Keep invite secret in memory and create random 128-bit channel name
   I->>P: Open popup directly from click, with channel name
   P->>S: OAuth code flow
   S-->>P: Redirect with ticket and channel in fragment
@@ -130,7 +130,7 @@ sequenceDiagram
   participant S as Signal API
   U->>B: First workspace action
   B-->>U: Create your ZeroCloud password
-  Note over B: PBKDF2 + HKDF; generate identity and seal PKCS#8 locally
+  Note over B: PBKDF2 + HKDF, generate identity and seal PKCS#8 locally
   B->>S: POST /api/auth/google/vault {publicKey, keyAlg, fingerprint, kdfSalt, kdfIterations, backup}
   Note over S: Atomic identity update + ciphertext backup insert
   S-->>B: vault:true + user identity metadata

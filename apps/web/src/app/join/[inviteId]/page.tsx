@@ -15,8 +15,12 @@ import {
   CardTitle,
 } from "../../../components/ui/card";
 import { useAuthStore } from "../../../lib/auth/session";
-import { loginAccount } from "../../../lib/auth/api";
+import { exchangeGoogleTicket, loginAccount } from "../../../lib/auth/api";
+import { GooglePopupButton } from "../../../components/auth/GoogleSignInOption";
+import { openGoogleSignInPopup } from "../../../lib/auth/googleFlow";
+import { captureInviteSecret } from "../../../lib/workspaces/inviteFragment";
 import { acceptInvite, fetchInvite } from "../../../lib/workspaces/api";
+import { useVaultAccess } from "../../../components/auth/VaultAccessProvider";
 
 function InviteJoin() {
   const params = useParams<{ inviteId: string }>();
@@ -26,6 +30,7 @@ function InviteJoin() {
   const authReady = useAuthStore((state) => state.ready);
   const hydrateAuth = useAuthStore((state) => state.hydrate);
   const setSession = useAuthStore((state) => state.setSession);
+  const { ensureVaultAccess } = useVaultAccess();
   const fragmentCaptured = useRef(false);
   const [secret, setSecret] = useState<string | null>(null);
   const [invite, setInvite] = useState<Awaited<
@@ -42,14 +47,25 @@ function InviteJoin() {
   useEffect(() => {
     if (fragmentCaptured.current) return;
     fragmentCaptured.current = true;
-    const fragmentSecret = window.location.hash.slice(1);
-    if (fragmentSecret) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-      setSecret(fragmentSecret);
-    } else {
-      setError("Invite link is missing its secret.");
-    }
+    const fragmentSecret = captureInviteSecret(window.location, window.history);
+    if (fragmentSecret) setSecret(fragmentSecret);
+    else setError("This invite was lost because the page reloaded. Ask the sender to send it again.");
   }, []);
+
+  function signInWithGoogle(): void {
+    openGoogleSignInPopup({
+      returnTo: `/join/${encodeURIComponent(params.inviteId)}`,
+      invitePending: true,
+      onTicket: (ticket) => {
+        setBusy(true);
+        setError(null);
+        void exchangeGoogleTicket(ticket)
+          .then((session) => setSession(session))
+          .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Sign in failed"))
+          .finally(() => setBusy(false));
+      },
+    });
+  }
 
   useEffect(() => {
     if (!token || !secret) return;
@@ -106,8 +122,12 @@ function InviteJoin() {
     setBusy(true);
     setError(null);
     try {
-      await acceptInvite(token, user, invite, secret);
-      router.replace(`/w/${invite.workspaceId}`);
+      await ensureVaultAccess(async () => {
+        const current = useAuthStore.getState();
+        if (!current.accessToken || !current.user) throw new Error("Sign in to continue.");
+        await acceptInvite(current.accessToken, current.user, invite, secret);
+        router.replace(`/w/${invite.workspaceId}`);
+      });
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "Could not accept invite",
@@ -160,6 +180,7 @@ function InviteJoin() {
               <Button type="submit" disabled={busy}>
                 {busy ? "Signing in…" : "Sign in"}
               </Button>
+              <GooglePopupButton onClick={signInWithGoogle} />
               <p className="text-xs text-zinc-500">
                 Need an account?{" "}
                 <a

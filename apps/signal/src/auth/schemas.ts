@@ -32,3 +32,15 @@ export const changePasswordBodySchema = z.object({
   newKdfIterations: kdfIterationsSchema,
   newBackup: identityBackupSchema,
 }).strict();
+
+export const googleExchangeBodySchema = z.object({
+  ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict();
+export const googleVaultBodySchema = z.object({
+  publicKey: z.string().min(1).max(256),
+  keyAlg: identityAlgorithmSchema,
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  kdfSalt: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+  kdfIterations: kdfIterationsSchema,
+  backup: identityBackupSchema,
+}).strict();

@@ -6,12 +6,26 @@ import {
   type Response,
 } from "express";
 import rateLimit from "express-rate-limit";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { z } from "zod";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { requireSession, createSessionToken } from "./auth/session.js";
 import type { WorkspaceHub } from "./workspaceHub.js";
-import { changePasswordBodySchema, loginBodySchema, preloginBodySchema, registerBodySchema } from "./auth/schemas.js";
+import { changePasswordBodySchema, googleExchangeBodySchema, googleVaultBodySchema, loginBodySchema, preloginBodySchema, registerBodySchema } from "./auth/schemas.js";
+import {
+  clearGoogleFlowCookie,
+  createGoogleFlow,
+  GOOGLE_AUTHORIZATION_ENDPOINT,
+  GOOGLE_FLOW_COOKIE,
+  GOOGLE_JWKS_ENDPOINT,
+  GOOGLE_TOKEN_ENDPOINT,
+  googleCodeChallenge,
+  readCookie,
+  serializeGoogleFlowCookie,
+  signGoogleFlowCookie,
+  verifyGoogleFlowCookie,
+} from "./auth/googleOAuth.js";
 import {
   acceptInviteBodySchema,
   createInviteBodySchema,
@@ -28,6 +42,13 @@ const dummyAuthHash = argon2.hash("zerocloud-invalid-login-dummy-secret", { type
 
 export type ApiConfig = {
   JWT_SECRET: string;
+  GOOGLE_AUTH_ENABLED?: boolean;
+  GOOGLE_CLIENT_ID?: string | undefined;
+  GOOGLE_CLIENT_SECRET?: string | undefined;
+  GOOGLE_REDIRECT_URI?: string | undefined;
+  WEB_ORIGIN?: string | undefined;
+  GOOGLE_JWKS?: JWTVerifyGetKey | undefined;
+  GOOGLE_FETCH?: typeof fetch | undefined;
 };
 
 function errorResponse(
@@ -146,6 +167,13 @@ export function createApiRouter(
     legacyHeaders: false,
     handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many prelogin attempts"),
   });
+  const googleLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many Google sign-in attempts"),
+  });
   const backupIpLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
   const userWindows = new Map<string, { start: number; count: number }>();
   function perUserLimit(limit: number, windowMs: number, message: string) {
@@ -163,6 +191,239 @@ export function createApiRouter(
   }
 
   const authRouter = Router();
+  authRouter.use("/google", googleLimiter);
+  const googleJwks = config.GOOGLE_JWKS ?? (
+    config.GOOGLE_AUTH_ENABLED ? createRemoteJWKSet(new URL(GOOGLE_JWKS_ENDPOINT)) : null
+  );
+  const googleFetch = config.GOOGLE_FETCH ?? fetch;
+  const googleWebOrigin = config.WEB_ORIGIN?.replace(/\/$/, "") ?? "";
+
+  function googleEnabled(response: Response): boolean {
+    if (config.GOOGLE_AUTH_ENABLED && config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.GOOGLE_REDIRECT_URI && googleWebOrigin) return true;
+    errorResponse(response, 404, "GOOGLE_AUTH_DISABLED", "Google sign-in is unavailable");
+    return false;
+  }
+
+  function googleCookieSecure(): boolean {
+    return config.GOOGLE_REDIRECT_URI ? new URL(config.GOOGLE_REDIRECT_URI).protocol === "https:" : false;
+  }
+
+  function googlePageRedirect(error?: string, ticket?: string, channelName?: string | null): string {
+    const hash = new URLSearchParams();
+    if (error) hash.set("error", error);
+    if (ticket) hash.set("ticket", ticket);
+    if (channelName) hash.set("channel", channelName);
+    return `${googleWebOrigin}/auth/google${hash.size ? `#${hash.toString()}` : ""}`;
+  }
+
+  authRouter.get("/google/start", (request, response) => {
+    if (!googleEnabled(response)) return;
+    const returnTo = typeof request.query.returnTo === "string" ? request.query.returnTo : null;
+    const channelName = typeof request.query.channel === "string" ? request.query.channel : null;
+    let flow;
+    try {
+      flow = createGoogleFlow(returnTo, channelName);
+    } catch {
+      errorResponse(response, 400, "INVALID_REQUEST", "Google sign-in request is invalid");
+      return;
+    }
+    const cookie = signGoogleFlowCookie(flow, config.JWT_SECRET);
+    response.append("Set-Cookie", serializeGoogleFlowCookie(cookie, googleCookieSecure()));
+    const authorization = new URL(GOOGLE_AUTHORIZATION_ENDPOINT);
+    authorization.search = new URLSearchParams({
+      client_id: config.GOOGLE_CLIENT_ID!,
+      redirect_uri: config.GOOGLE_REDIRECT_URI!,
+      response_type: "code",
+      scope: "openid email profile",
+      state: flow.state,
+      nonce: flow.nonce,
+      code_challenge: googleCodeChallenge(flow.codeVerifier),
+      code_challenge_method: "S256",
+    }).toString();
+    response.redirect(authorization.toString());
+  });
+
+  authRouter.get("/google/callback", async (request, response) => {
+    if (!googleEnabled(response)) return;
+    response.append("Set-Cookie", clearGoogleFlowCookie(googleCookieSecure()));
+    const fail = (code: string): void => { response.redirect(googlePageRedirect(code)); };
+    if (typeof request.query.error === "string") {
+      fail("google_sign_in_cancelled");
+      return;
+    }
+    const state = typeof request.query.state === "string" ? request.query.state : "";
+    const code = typeof request.query.code === "string" ? request.query.code : "";
+    const cookie = readCookie(request.headers.cookie, GOOGLE_FLOW_COOKIE);
+    const flow = verifyGoogleFlowCookie(cookie, config.JWT_SECRET);
+    if (!flow || !state || !code || state !== flow.state) {
+      fail("google_sign_in_failed");
+      return;
+    }
+    try {
+      const tokenResponse = await googleFetch(GOOGLE_TOKEN_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: config.GOOGLE_CLIENT_ID!,
+          client_secret: config.GOOGLE_CLIENT_SECRET!,
+          redirect_uri: config.GOOGLE_REDIRECT_URI!,
+          grant_type: "authorization_code",
+          code_verifier: flow.codeVerifier,
+        }),
+        cache: "no-store",
+      });
+      if (!tokenResponse.ok) throw new Error("Google token exchange failed");
+      const tokenPayload: unknown = await tokenResponse.json();
+      const parsedToken = z.object({ id_token: z.string().min(1) }).passthrough().safeParse(tokenPayload);
+      if (!parsedToken.success || !googleJwks) throw new Error("Google token response is invalid");
+      const verified = await jwtVerify(parsedToken.data.id_token, googleJwks, {
+        algorithms: ["RS256"],
+        issuer: ["https://accounts.google.com", "accounts.google.com"],
+        audience: config.GOOGLE_CLIENT_ID!,
+      });
+      const claims = verified.payload;
+      if (
+        claims.nonce !== flow.nonce || claims.email_verified !== true ||
+        claims.aud !== config.GOOGLE_CLIENT_ID ||
+        typeof claims.sub !== "string" || claims.sub.length < 1 || claims.sub.length > 255 ||
+        typeof claims.email !== "string" || !z.string().email().safeParse(claims.email).success ||
+        (claims.name !== undefined && typeof claims.name !== "string")
+      ) throw new Error("Google identity claims are invalid");
+      const rawTicket = randomBytes(32).toString("base64url");
+      const ticketId = randomUUID();
+      const ticketHash = createHash("sha256").update(Buffer.from(rawTicket, "base64url")).digest();
+      const displayName = (typeof claims.name === "string" && claims.name.trim() ? claims.name.trim() : claims.email).slice(0, 80);
+      await pool.query(
+        `INSERT INTO oauth_tickets (id, ticket_hash, google_sub, email, display_name, return_to, channel_name, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '5 minutes')`,
+        [ticketId, ticketHash, claims.sub, normalizedEmail(claims.email), displayName, flow.returnTo, flow.channelName],
+      );
+      response.redirect(googlePageRedirect(undefined, rawTicket, flow.channelName));
+    } catch {
+      fail("google_sign_in_failed");
+    }
+  });
+
+  authRouter.post("/google/exchange", async (request, response) => {
+    if (!googleEnabled(response)) return;
+    const body = validatedBody(googleExchangeBodySchema, request, response);
+    if (!body) return;
+    const ticketBytes = Buffer.from(body.ticket, "base64url");
+    if (ticketBytes.length !== 32 || ticketBytes.toString("base64url") !== body.ticket) {
+      errorResponse(response, 400, "INVALID_OAUTH_TICKET", "Google sign-in ticket is invalid or expired");
+      return;
+    }
+    const ticketHash = createHash("sha256").update(ticketBytes).digest();
+    const client = await pool.connect();
+    let account: {
+      id: string; email: string; display_name: string; auth_provider: string;
+      fingerprint: string | null; key_alg: "X25519" | "P-256" | null;
+      public_key: Buffer | null; kdf_salt: Buffer | null; kdf_iterations: number; token_version: number;
+    } | null = null;
+    let returnTo = "/workspaces";
+    let emailCollision = false;
+    try {
+      await client.query("BEGIN");
+      const foundTicket = await client.query<{ id: string }>("SELECT id FROM oauth_tickets WHERE ticket_hash = $1", [ticketHash]);
+      const ticketId = foundTicket.rows[0]?.id;
+      if (!ticketId) {
+        await client.query("ROLLBACK");
+        errorResponse(response, 400, "INVALID_OAUTH_TICKET", "Google sign-in ticket is invalid or expired");
+        return;
+      }
+      const consumed = await client.query<{
+        google_sub: string; email: string; display_name: string; return_to: string;
+      }>(
+        `UPDATE oauth_tickets SET used_at = now()
+         WHERE id = $1 AND used_at IS NULL AND expires_at > now()
+         RETURNING google_sub, email, display_name, return_to`,
+        [ticketId],
+      );
+      const ticket = consumed.rows[0];
+      if (!ticket) {
+        await client.query("ROLLBACK");
+        errorResponse(response, 400, "INVALID_OAUTH_TICKET", "Google sign-in ticket is invalid or expired");
+        return;
+      }
+      returnTo = ticket.return_to;
+      // Serialize first sign-ins for the same Google subject before checking or inserting the user.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [ticket.google_sub]);
+      const selectAccount = async () => client.query<NonNullable<typeof account>>(
+        `SELECT id, email, display_name, auth_provider, fingerprint, key_alg, public_key, kdf_salt, kdf_iterations, token_version
+         FROM users WHERE google_sub = $1 FOR UPDATE`,
+        [ticket.google_sub],
+      );
+      let existing = await selectAccount();
+      if (!existing.rows[0]) {
+        await client.query("SAVEPOINT google_account_insert");
+        try {
+          const inserted = await client.query<NonNullable<typeof account>>(
+            `INSERT INTO users (id, email, display_name, auth_provider, google_sub, email_verified)
+             VALUES ($1, $2, $3, 'google', $4, true)
+             ON CONFLICT (google_sub) DO NOTHING
+             RETURNING id, email, display_name, auth_provider, fingerprint, key_alg, public_key, kdf_salt, kdf_iterations, token_version`,
+            [randomUUID(), ticket.email, ticket.display_name, ticket.google_sub],
+          );
+          await client.query("RELEASE SAVEPOINT google_account_insert");
+          if (inserted.rows[0]) existing = inserted;
+          else existing = await selectAccount();
+        } catch (error) {
+          if (uniqueViolation(error) !== "users_email_key") throw error;
+          await client.query("ROLLBACK TO SAVEPOINT google_account_insert");
+          await client.query("RELEASE SAVEPOINT google_account_insert");
+          emailCollision = true;
+        }
+      }
+      account = existing.rows[0] ?? null;
+      if (account && account.auth_provider === "google" && account.email !== ticket.email) {
+        await client.query("SAVEPOINT google_email_update");
+        try {
+          const updated = await client.query("UPDATE users SET email = $2, email_verified = true WHERE id = $1", [account.id, ticket.email]);
+          await client.query("RELEASE SAVEPOINT google_email_update");
+          if (updated.rowCount === 1) account.email = ticket.email;
+        } catch (error) {
+          if (uniqueViolation(error) !== "users_email_key") throw error;
+          await client.query("ROLLBACK TO SAVEPOINT google_email_update");
+          await client.query("RELEASE SAVEPOINT google_email_update");
+          logger.warn({ event: "google-email-update-collision" }, "Google account email update skipped because another account uses it");
+        }
+      }
+      if (!account && !emailCollision) throw new Error("Google account could not be created");
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (emailCollision || !account) {
+      errorResponse(response, 409, "ACCOUNT_EXISTS", "An account with this email already exists. Sign in with your password.");
+      return;
+    }
+    const vault = account.fingerprint !== null && account.key_alg !== null && account.public_key !== null && account.kdf_salt !== null;
+    const accessToken = await createSessionToken(account.id, config.JWT_SECRET, account.token_version);
+    response.json({
+      accessToken,
+      user: {
+        id: account.id,
+        email: account.email,
+        displayName: account.display_name,
+        authProvider: "google",
+        fingerprint: account.fingerprint,
+        keyAlg: account.key_alg,
+      },
+      vault,
+      returnTo,
+      ...(vault ? {
+        publicKey: account.public_key!.toString("base64"),
+        keyAlg: account.key_alg,
+        fingerprint: account.fingerprint,
+        kdfSalt: account.kdf_salt!.toString("base64url"),
+        kdfIterations: account.kdf_iterations,
+      } : {}),
+    });
+  });
 
   type RotationMember = {
     user_id: string;
@@ -427,10 +688,12 @@ export function createApiRouter(
     const accessToken = await createSessionToken(userId, config.JWT_SECRET, 0);
     response.status(201).json({
       accessToken,
+      vault: true,
       user: {
         id: userId,
         email: normalizedEmail(body.email),
         displayName: body.displayName,
+        authProvider: "password",
         fingerprint,
         keyAlg: body.keyAlg,
       },
@@ -444,9 +707,9 @@ export function createApiRouter(
       id: string;
       email: string;
       display_name: string;
-      password_hash: string;
-      fingerprint: string;
-      key_alg: "X25519" | "P-256";
+      password_hash: string | null;
+      fingerprint: string | null;
+      key_alg: "X25519" | "P-256" | null;
       kdf_iterations: number;
       token_version: number;
       public_key: Buffer;
@@ -459,7 +722,7 @@ export function createApiRouter(
       [normalizedEmail(body.email)],
     );
     const user = result.rows[0];
-    const valid = user
+    const valid = user?.password_hash
       ? await argon2.verify(user.password_hash, body.authSecret)
       : await argon2.verify(await dummyAuthHash, body.authSecret);
     if (!user || !valid) {
@@ -474,10 +737,12 @@ export function createApiRouter(
     const accessToken = await createSessionToken(user.id, config.JWT_SECRET, user.token_version);
     response.json({
       accessToken,
+      vault: true,
       user: {
         id: user.id,
         email: user.email,
         displayName: user.display_name,
+        authProvider: "password",
         fingerprint: user.fingerprint,
         keyAlg: user.key_alg,
       },
@@ -502,6 +767,73 @@ export function createApiRouter(
     next();
   });
 
+  router.post("/auth/google/vault", perUserLimit(5, 60 * 60_000, "Too many vault setup attempts"), async (request, response) => {
+    const body = validatedBody(googleVaultBodySchema, request, response);
+    if (!body) return;
+    const publicKey = getRawPublicKey(body.publicKey, body.keyAlg);
+    const salt = Buffer.from(body.kdfSalt, "base64url");
+    if (!publicKey || publicKey.toString("base64") !== body.publicKey || salt.length !== 16 || salt.toString("base64url") !== body.kdfSalt) {
+      errorResponse(response, 400, "INVALID_VAULT", "Encryption vault data is invalid");
+      return;
+    }
+    const fingerprint = createHash("sha256").update(publicKey).digest("hex");
+    if (fingerprint !== body.fingerprint || body.backup.alg !== body.keyAlg || body.backup.fingerprint !== fingerprint || body.backup.version !== 1 || Buffer.from(body.backup.blob, "base64").toString("base64") !== body.backup.blob || Buffer.from(body.backup.blob, "base64").length > 2048) {
+      errorResponse(response, 400, "INVALID_VAULT", "Encryption vault data is invalid");
+      return;
+    }
+    const userId = authenticatedUserId(response);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const user = await client.query<{ email: string; display_name: string; auth_provider: string; fingerprint: string | null }>(
+        "SELECT email, display_name, auth_provider, fingerprint FROM users WHERE id = $1 FOR UPDATE", [userId],
+      );
+      const account = user.rows[0];
+      if (!account || account.auth_provider !== "google" || account.fingerprint !== null) {
+        await client.query("ROLLBACK");
+        errorResponse(response, 409, "VAULT_ALREADY_SET", "This Google account already has an encryption vault");
+        return;
+      }
+      await client.query(
+        "UPDATE users SET public_key = $2, key_alg = $3, fingerprint = $4, kdf_salt = $5, kdf_iterations = $6 WHERE id = $1",
+        [userId, publicKey, body.keyAlg, fingerprint, salt, body.kdfIterations],
+      );
+      await client.query(
+        "INSERT INTO identity_backups (user_id, alg, fingerprint, blob, version) VALUES ($1, $2, $3, $4, $5)",
+        [userId, body.backup.alg, body.backup.fingerprint, body.backup.blob, body.backup.version],
+      );
+      await client.query("COMMIT");
+      response.status(201).json({
+        vault: true,
+        kdfSalt: body.kdfSalt,
+        kdfIterations: body.kdfIterations,
+        user: { id: userId, email: account.email, displayName: account.display_name, authProvider: "google", fingerprint, keyAlg: body.keyAlg },
+      });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (uniqueViolation(error) === "users_fingerprint_key") {
+        errorResponse(response, 409, "IDENTITY_CONFLICT", "Could not create an encryption vault with this identity");
+        return;
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  const requireVault = async (_request: Request, response: Response, next: NextFunction): Promise<void> => {
+    const result = await pool.query<{ fingerprint: string | null }>(
+      "SELECT fingerprint FROM users WHERE id = $1",
+      [authenticatedUserId(response)],
+    );
+    if (!result.rows[0]?.fingerprint) {
+      errorResponse(response, 409, "VAULT_REQUIRED", "A ZeroCloud encryption vault is required for workspace access");
+      return;
+    }
+    next();
+  };
+  router.use("/workspaces", requireVault);
+
   router.get("/identity-backup", backupIpLimiter, perUserLimit(10, 60 * 60_000, "Too many identity backup requests"), async (_request, response) => {
     const result = await pool.query<{ alg: "X25519" | "P-256"; fingerprint: string; blob: string; version: number }>(
       "SELECT alg, fingerprint, blob, version FROM identity_backups WHERE user_id = $1",
@@ -520,12 +852,15 @@ export function createApiRouter(
       errorResponse(response, 400, "INVALID_BACKUP", "Identity backup is invalid");
       return;
     }
-    const current = await pool.query<{ password_hash: string; kdf_iterations: number; token_version: number; key_alg: "X25519" | "P-256"; fingerprint: string }>(
-      "SELECT password_hash, kdf_iterations, token_version, key_alg, fingerprint FROM users WHERE id = $1",
+    const current = await pool.query<{ password_hash: string | null; kdf_iterations: number; token_version: number; key_alg: "X25519" | "P-256" | null; fingerprint: string | null; auth_provider: string }>(
+      "SELECT password_hash, kdf_iterations, token_version, key_alg, fingerprint, auth_provider FROM users WHERE id = $1",
       [userId],
     );
     const user = current.rows[0];
-    if (!user || !await argon2.verify(user.password_hash, body.oldAuthSecret)) {
+    const validOldSecret = user?.auth_provider === "password" && user.password_hash
+      ? await argon2.verify(user.password_hash, body.oldAuthSecret)
+      : await argon2.verify(await dummyAuthHash, body.oldAuthSecret);
+    if (!user || user.auth_provider !== "password" || !validOldSecret || !user.key_alg || !user.fingerprint) {
       errorResponse(response, 401, "INVALID_CREDENTIALS", "Current password is incorrect");
       return;
     }
@@ -558,10 +893,14 @@ export function createApiRouter(
       id: string;
       email: string;
       display_name: string;
-      fingerprint: string;
-      key_alg: "X25519" | "P-256";
+      auth_provider: "password" | "google";
+      fingerprint: string | null;
+      key_alg: "X25519" | "P-256" | null;
+      kdf_salt: Buffer | null;
+      kdf_iterations: number;
+      public_key: Buffer | null;
     }>(
-      "SELECT id, email, display_name, fingerprint, key_alg FROM users WHERE id = $1",
+      "SELECT id, email, display_name, auth_provider, fingerprint, key_alg, kdf_salt, kdf_iterations, public_key FROM users WHERE id = $1",
       [authenticatedUserId(response)],
     );
     const user = result.rows[0];
@@ -574,11 +913,16 @@ export function createApiRouter(
       );
       return;
     }
+    const vault = user.fingerprint !== null && user.key_alg !== null;
     response.json({
+      vault,
+      ...(user.kdf_salt ? { kdfSalt: user.kdf_salt.toString("base64url"), kdfIterations: user.kdf_iterations } : {}),
+      ...(user.auth_provider === "google" && user.public_key ? { publicKey: user.public_key.toString("base64") } : {}),
       user: {
         id: user.id,
         email: user.email,
         displayName: user.display_name,
+        authProvider: user.auth_provider,
         fingerprint: user.fingerprint,
         keyAlg: user.key_alg,
       },
@@ -1001,7 +1345,7 @@ export function createApiRouter(
     });
   });
 
-  router.post("/invites/:inviteId/accept", async (request, response) => {
+  router.post("/invites/:inviteId/accept", requireVault, async (request, response) => {
     const inviteId = workspaceIdSchema.safeParse(request.params.inviteId);
     const body = validatedBody(acceptInviteBodySchema, request, response);
     if (!inviteId.success) {

@@ -5,6 +5,7 @@ import {
   buildIdentityBackupAad,
   createRecoverableIdentity,
   deriveAccountKeys,
+  deriveIdentityBackupKey,
   isValidAuthSecret,
   normalizeAccountEmail,
   restoreIdentityBackup,
@@ -14,6 +15,17 @@ import {
 } from "./index.js";
 
 describe("password-derived identity recovery", () => {
+  it.each([false, true])("derives independent Google vault backup keys and restores the same identity (P-256=%s)", async (forceP256) => {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await deriveIdentityBackupKey("Strong ZeroCloud password 2026", salt, 100_000);
+    const same = await deriveIdentityBackupKey("Strong ZeroCloud password 2026", salt, 100_000);
+    const wrong = await deriveIdentityBackupKey("Different ZeroCloud password 2026", salt, 100_000);
+    expect(key.extractable).toBe(false);
+    const original = await createRecoverableIdentity(key, forceP256);
+    expect((await restoreIdentityBackup(original.backup, same, original.publicKeyRaw)).fingerprint).toBe(original.fingerprint);
+    await expect(restoreIdentityBackup(original.backup, wrong, original.publicKeyRaw)).rejects.toThrow();
+  });
+
   it("normalizes the password and email and derives independent keys deterministically", async () => {
     const first = await deriveAccountKeys("Café long pass phrase 2026", " USER@Example.com ", 100_000);
     const normalized = await deriveAccountKeys("Cafe\u0301 long pass phrase 2026", "user@example.com", 100_000);

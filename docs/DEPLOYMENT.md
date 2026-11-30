@@ -33,6 +33,10 @@ Set these under Render's environment settings. Values marked **secret** must be 
 | `DB_POOL_MAX` | No | Optional; default `10` |
 | `DB_IDLE_TIMEOUT_MS` | No | Optional; default `30000` |
 | `DB_CONNECTION_TIMEOUT_MS` | No | Optional; default `15000` |
+| `GOOGLE_AUTH_ENABLED` | No | Optional; set `true` only after configuring the following values |
+| `GOOGLE_CLIENT_ID` | No | OAuth web client ID, configured only on Signal |
+| `GOOGLE_CLIENT_SECRET` | **Yes** | OAuth web client secret; never expose to Vercel or browsers |
+| `GOOGLE_REDIRECT_URI` | No | Exact Signal callback URL; HTTPS in production |
 
 Set these in Vercel project settings. Select monorepo root directory `apps/web`, enable inclusion of source files outside the root directory, and use pnpm 10. Vercel must be able to install the root workspace and build `packages/shared`.
 
@@ -51,8 +55,22 @@ Use install command `cd ../.. && pnpm install --frozen-lockfile` and build comma
 | `NEXT_PUBLIC_TURN_CREDENTIAL` | No | Optional TURN credential intended for browser use |
 | `NEXT_PUBLIC_FORCE_RELAY` | No | Optional development/debug flag, normally `false` |
 | `NEXT_PUBLIC_FORCE_P256` | No | Optional compatibility/debug flag, normally `false` |
+| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | No | `true` to render the Google button; contains no credential |
 
 `NEXT_PUBLIC_*` values are shipped to browsers. Never put database URLs, JWT secrets, or provider API secrets in them. TURN usernames and credentials must be intended for browser use and safe to disclose to clients.
+
+## Google OAuth setup
+
+Create an OAuth client of type **Web application** in Google Cloud Console and configure the consent screen for the application. The app uses top-level navigation and a server-side code exchange; it does not load Google JavaScript or use a browser client secret. Add these exact authorized redirect URIs to the OAuth client:
+
+| Environment | Authorized redirect URI |
+| --- | --- |
+| Local | `http://localhost:4000/api/auth/google/callback` |
+| Production | `https://<render-service>.onrender.com/api/auth/google/callback` |
+
+For local development, set `GOOGLE_AUTH_ENABLED=true`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI=http://localhost:4000/api/auth/google/callback` in the Signal environment. The Vercel build gets only `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`. For production, set the same four Signal variables in Render, use the exact HTTPS callback URI above, and set the Vercel public flag to `true`. Keep `GOOGLE_CLIENT_SECRET` exclusively in Render's encrypted environment. Turning Google auth off requires `GOOGLE_AUTH_ENABLED=false`; the public button flag should also be false.
+
+`GOOGLE_REDIRECT_URI` is validated at startup when Google auth is enabled. `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and the redirect URI are optional when disabled. The flow cookie is HttpOnly, SameSite=Lax, scoped to `/api/auth/google`, signed with a domain-separated HMAC input under `JWT_SECRET`, and expires after ten minutes. The exchanged ticket is random, stored only as a SHA-256 hash, expires after five minutes, and is consumed atomically once. Callback query strings are omitted from request logs. Migration `005_google_oauth.sql` preserves existing accounts as password accounts and adds the Google subject and ticket storage.
 
 ## Ordered deploy checklist
 

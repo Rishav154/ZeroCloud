@@ -7,21 +7,29 @@ export const sessionUserSchema = z.object({
   id: z.string().uuid(),
   email: z.string().email(),
   displayName: z.string(),
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  keyAlg: z.enum(["X25519", "P-256"]),
+  authProvider: z.enum(["password", "google"]).default("password"),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+  keyAlg: z.enum(["X25519", "P-256"]).nullable(),
 });
 
 export type SessionUser = z.infer<typeof sessionUserSchema>;
-export type AuthSession = { accessToken: string; user: SessionUser };
+export type AuthSession = { accessToken: string; user: SessionUser; vault: boolean };
+export type VaultSessionUser = SessionUser & { fingerprint: string; keyAlg: "X25519" | "P-256" };
+
+export function hasVaultIdentity(user: SessionUser): user is VaultSessionUser {
+  return user.fingerprint !== null && user.keyAlg !== null;
+}
 
 const storedSessionSchema = z.object({
   accessToken: z.string().min(1),
   user: sessionUserSchema,
+  vault: z.boolean().default(true),
 });
 
 type AuthState = {
   accessToken: string | null;
   user: SessionUser | null;
+  vault: boolean;
   ready: boolean;
   hydrate: () => void;
   setSession: (session: AuthSession) => void;
@@ -33,6 +41,7 @@ const SESSION_KEY = "zerocloud.session";
 export const useAuthStore = create<AuthState>((set) => ({
   accessToken: null,
   user: null,
+  vault: false,
   ready: false,
   hydrate: () => {
     if (typeof window === "undefined") return;
@@ -43,25 +52,27 @@ export const useAuthStore = create<AuthState>((set) => ({
         : null;
       if (parsed?.success) {
         set({ ...parsed.data, ready: true });
-        void setActiveIdentity(parsed.data.user.fingerprint).catch(() => undefined);
+        if (parsed.data.user.fingerprint) void setActiveIdentity(parsed.data.user.fingerprint).catch(() => undefined);
       } else {
         sessionStorage.removeItem(SESSION_KEY);
-        set({ accessToken: null, user: null, ready: true });
+        set({ accessToken: null, user: null, vault: false, ready: true });
       }
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
-      set({ accessToken: null, user: null, ready: true });
+      set({ accessToken: null, user: null, vault: false, ready: true });
     }
   },
   setSession: (session) => {
     workspaceKeyring.clearAll();
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    if (session.user.fingerprint) void setActiveIdentity(session.user.fingerprint).catch(() => undefined);
+    else void clearActiveIdentity().catch(() => undefined);
     set({ ...session, ready: true });
   },
   clearSession: () => {
     workspaceKeyring.clearAll();
     sessionStorage.removeItem(SESSION_KEY);
     void clearActiveIdentity().catch(() => undefined);
-    set({ accessToken: null, user: null, ready: true });
+    set({ accessToken: null, user: null, vault: false, ready: true });
   },
 }));

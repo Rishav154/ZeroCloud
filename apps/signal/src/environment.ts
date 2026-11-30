@@ -27,7 +27,25 @@ export const environmentSchema = z.object({
   BUILD_SHA: z.string().default("local"),
   BUILD_TIME: z.string().default("unknown"),
   TEST_DATABASE_URL: url.optional(),
+  GOOGLE_AUTH_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  GOOGLE_REDIRECT_URI: url.optional(),
 }).superRefine((value, context) => {
+  if (value.GOOGLE_AUTH_ENABLED) {
+    for (const key of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"] as const) {
+      if (!value[key]) context.addIssue({ code: "custom", path: [key], message: "is required when GOOGLE_AUTH_ENABLED=true" });
+    }
+    if (value.GOOGLE_REDIRECT_URI && value.NODE_ENV === "production" && new URL(value.GOOGLE_REDIRECT_URI).protocol !== "https:") {
+      context.addIssue({ code: "custom", path: ["GOOGLE_REDIRECT_URI"], message: "must use HTTPS in production" });
+    }
+    if (value.GOOGLE_REDIRECT_URI && value.NODE_ENV !== "production") {
+      const redirect = new URL(value.GOOGLE_REDIRECT_URI);
+      if (redirect.protocol !== "https:" && !(redirect.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname))) {
+        context.addIssue({ code: "custom", path: ["GOOGLE_REDIRECT_URI"], message: "HTTP is allowed only for localhost outside production" });
+      }
+    }
+  }
   if (value.NODE_ENV === "production") {
     if (!value.DIRECT_DATABASE_URL) {
       context.addIssue({ code: "custom", path: ["DIRECT_DATABASE_URL"], message: "is required in production for migrations" });

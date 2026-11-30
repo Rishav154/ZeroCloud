@@ -13,6 +13,19 @@ export type AccountKeys = { authSecret: string; backupKey: CryptoKey };
 export type IdentityBackup = { alg: IdentityAlgorithm; fingerprint: string; blob: string; version: 1 };
 export type RecoverableIdentity = IdentityKeyPair & { fingerprint: string; backup: IdentityBackup };
 
+export async function deriveIdentityBackupKey(password: string, saltBytes: Uint8Array, iterations = DEFAULT_KDF_ITERATIONS): Promise<CryptoKey> {
+  if (saltBytes.length !== 16 || !Number.isInteger(iterations) || iterations < 100_000 || iterations > 2_000_000) throw new Error("Invalid identity backup key parameters");
+  const normalizedPassword = password.normalize("NFKC");
+  const passwordKey = await crypto.subtle.importKey("raw", toArrayBuffer(utf8(normalizedPassword)), "PBKDF2", false, ["deriveBits"]);
+  const masterBytes = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: toArrayBuffer(saltBytes), iterations }, passwordKey, 256));
+  try {
+    const masterKey = await crypto.subtle.importKey("raw", toArrayBuffer(masterBytes), "HKDF", false, ["deriveBits"]);
+    const backupBytes = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new ArrayBuffer(0), info: toArrayBuffer(utf8("zerocloud/v1/identity-backup")) }, masterKey, 256));
+    try { return await crypto.subtle.importKey("raw", toArrayBuffer(backupBytes), "AES-GCM", false, ["encrypt", "decrypt"]); }
+    finally { backupBytes.fill(0); }
+  } finally { masterBytes.fill(0); }
+}
+
 export function normalizeAccountEmail(email: string): string {
   return email.trim().toLowerCase();
 }

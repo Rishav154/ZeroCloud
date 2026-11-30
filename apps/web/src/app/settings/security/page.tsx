@@ -7,6 +7,7 @@ import { Button } from "../../../components/ui/button";
 import { changeAccountPassword, loadLocalIdentity } from "../../../lib/auth/api";
 import { useAuthStore } from "../../../lib/auth/session";
 import { resetIdentity } from "../../../lib/identity/identityStore";
+import { useVaultAccess } from "../../../components/auth/VaultAccessProvider";
 
 function formatFingerprint(value: string): string {
   return value.match(/.{1,4}/g)?.join(" ") ?? value;
@@ -18,6 +19,7 @@ export default function SecuritySettingsPage() {
   const user = useAuthStore((state) => state.user);
   const accessToken = useAuthStore((state) => state.accessToken);
   const setSession = useAuthStore((state) => state.setSession);
+  const { ensureVaultAccess } = useVaultAccess();
   const [identity, setIdentity] = useState<Awaited<ReturnType<typeof loadLocalIdentity>>>(null);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [storage, setStorage] = useState<string>("Checking browser storage…");
@@ -30,9 +32,13 @@ export default function SecuritySettingsPage() {
 
   useEffect(() => {
     let active = true;
-    void loadLocalIdentity(user?.fingerprint)
-      .then((value) => { if (active) setIdentity(value); })
-      .catch(() => { if (active) setIdentityError("Could not load this browser’s identity."); });
+    if (user?.fingerprint) {
+      void loadLocalIdentity(user.fingerprint)
+        .then((value) => { if (active) setIdentity(value); })
+        .catch(() => { if (active) setIdentityError("Could not load this browser’s identity."); });
+    } else {
+      setIdentity(null);
+    }
     void (async () => {
       try {
         const estimate = await navigator.storage?.estimate();
@@ -66,7 +72,8 @@ export default function SecuritySettingsPage() {
     const confirmed = window.confirm("You can restore it by signing in again with your password.");
     if (!confirmed) return;
     try {
-      await resetIdentity(user?.fingerprint);
+      if (!user?.fingerprint) return;
+      await resetIdentity(user.fingerprint);
       clearSession();
       router.replace("/login");
     } catch {
@@ -89,7 +96,7 @@ export default function SecuritySettingsPage() {
         currentPassword: String(form.get("currentPassword") ?? ""),
         newPassword: String(form.get("newPassword") ?? ""),
       });
-      setSession({ accessToken: token, user });
+      setSession({ accessToken: token, user, vault: true });
       formElement.reset();
       setPasswordMessage("Password changed. Other sessions have been signed out.");
     } catch (error) {
@@ -117,12 +124,13 @@ export default function SecuritySettingsPage() {
             <p className="mt-4 text-sm text-zinc-400">Fingerprint</p>
             <p className="mt-1 break-all font-mono text-xs leading-6 text-violet-200">{formatFingerprint(identity.fingerprint)}</p>
             <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => void copyFingerprint()}>{copied ? "Copied" : "Copy fingerprint"}</Button>
-          </> : <p role={identityError ? "alert" : undefined} className="mt-3 text-sm text-zinc-400">{identityError ?? "Loading identity…"}</p>}
+          </> : <p role={identityError ? "alert" : undefined} className="mt-3 text-sm text-zinc-400">{identityError ?? (user?.fingerprint ? "Loading identity…" : "No identity yet")}</p>}
         </section>
 
         <section aria-labelledby="recovery-heading" className="border-b border-zinc-800 py-6">
           <h2 id="recovery-heading" className="text-base font-medium">Recovery</h2>
-          <p className="mt-2 text-sm text-zinc-400">Your password protects an encrypted backup. Sign in again on another browser to restore the same identity.</p>
+          <p className="mt-2 text-sm text-zinc-400">{user?.authProvider === "google" ? `Encryption password: ${user.fingerprint ? "set" : "not set yet"}.` : "Your password protects an encrypted backup. Sign in again on another browser to restore the same identity."}</p>
+          {user?.authProvider === "google" && !user.fingerprint && <Button type="button" variant="outline" className="mt-3" onClick={() => void ensureVaultAccess().catch((caught: unknown) => setResetError(caught instanceof Error ? caught.message : "Could not open vault setup."))}>Set up now</Button>}
         </section>
 
         <section aria-labelledby="storage-heading" className="border-b border-zinc-800 py-6">
@@ -130,7 +138,7 @@ export default function SecuritySettingsPage() {
           <p className="mt-2 text-sm text-zinc-400">Persistent storage: {storage.includes("enabled") ? "granted" : "not granted"}. {storage}</p>
         </section>
 
-        <section aria-labelledby="password-heading" className="border-b border-zinc-800 py-6">
+        {user?.authProvider !== "google" && <section aria-labelledby="password-heading" className="border-b border-zinc-800 py-6">
           <h2 id="password-heading" className="text-base font-medium">Password</h2>
           <form className="mt-4 space-y-4" onSubmit={(event) => void updatePassword(event)}>
             <label className="block text-sm text-zinc-300">Current password<input className="mt-1 min-h-11 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2" name="currentPassword" type="password" autoComplete="current-password" required /></label>
@@ -139,14 +147,14 @@ export default function SecuritySettingsPage() {
             {passwordMessage && <p role="status" className="text-sm text-emerald-300">{passwordMessage}</p>}
             <Button type="submit" variant="outline" disabled={passwordBusy}>{passwordBusy ? "Updating password…" : "Change password"}</Button>
           </form>
-        </section>
+        </section>}
 
-        <section aria-labelledby="remove-heading" className="py-6">
+        {user?.fingerprint && <section aria-labelledby="remove-heading" className="py-6">
           <h2 id="remove-heading" className="text-base font-medium">Remove identity from this browser</h2>
-          <p className="mt-2 text-sm text-zinc-400">You can restore it by signing in again with your password.</p>
+          <p className="mt-2 text-sm text-zinc-400">{user?.authProvider === "google" ? "You can restore it with your ZeroCloud password." : "You can restore it by signing in again with your password."}</p>
           {resetError && <p role="alert" className="mt-3 text-sm text-rose-300">{resetError}</p>}
           <Button type="button" variant="outline" className="mt-4 min-h-11 border-rose-900 text-rose-200 hover:bg-rose-950" onClick={() => void removeIdentity()}>Remove identity</Button>
-        </section>
+        </section>}
 
         <footer className="border-t border-zinc-800 pt-5 text-sm text-zinc-400">
           <Link href="/preflight" className="text-violet-300 hover:text-violet-200">Diagnostics</Link>

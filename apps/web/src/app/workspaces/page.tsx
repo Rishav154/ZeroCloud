@@ -9,6 +9,8 @@ import { Dialog } from "../../components/ui/dialog";
 import { useAuthStore } from "../../lib/auth/session";
 import { readLibrary } from "../../lib/store/fileLibraryDb";
 import { createWorkspace, listWorkspaces, type WorkspaceView } from "../../lib/workspaces/api";
+import { useVaultAccess } from "../../components/auth/VaultAccessProvider";
+import { GOOGLE_WORKSPACE_VAULT_NOTICE, shouldShowGoogleVaultNotice } from "../../lib/workspaces/emptyState";
 
 type LocalFiles = { count: number; bytes: number };
 
@@ -16,6 +18,8 @@ function WorkspaceList() {
   const router = useRouter();
   const accessToken = useAuthStore((state) => state.accessToken);
   const user = useAuthStore((state) => state.user);
+  const vault = useAuthStore((state) => state.vault);
+  const { ensureVaultAccess } = useVaultAccess();
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [localFiles, setLocalFiles] = useState<Record<string, LocalFiles>>({});
   const [name, setName] = useState("");
@@ -28,6 +32,7 @@ function WorkspaceList() {
     if (!accessToken || !user) return;
     setLoading(true);
     try {
+      if (vault && user?.authProvider === "google") await ensureVaultAccess();
       const next = await listWorkspaces(accessToken, user);
       setWorkspaces(next);
       setError(null);
@@ -49,7 +54,7 @@ function WorkspaceList() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, user]);
+  }, [accessToken, ensureVaultAccess, user, vault]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -59,9 +64,13 @@ function WorkspaceList() {
     setBusy(true);
     setError(null);
     try {
-      const id = await createWorkspace(accessToken, user, name.trim());
-      setShowCreate(false);
-      router.push(`/w/${id}`);
+      await ensureVaultAccess(async () => {
+        const current = useAuthStore.getState();
+        if (!current.accessToken || !current.user) throw new Error("Sign in to continue.");
+        const id = await createWorkspace(current.accessToken, current.user, name.trim());
+        setShowCreate(false);
+        router.push(`/w/${id}`);
+      });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create workspace");
     } finally {
@@ -85,6 +94,7 @@ function WorkspaceList() {
         {!loading && workspaces.length === 0 && (
           <div className="zc-workspaces-empty">
             <p>No workspaces yet. Create one to share files with your team.</p>
+            {shouldShowGoogleVaultNotice(user, workspaces.length) && <p>{GOOGLE_WORKSPACE_VAULT_NOTICE}</p>}
             <Button onClick={() => setShowCreate(true)}>New workspace</Button>
           </div>
         )}

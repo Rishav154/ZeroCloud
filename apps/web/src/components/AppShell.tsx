@@ -15,6 +15,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const hydrate = useAuthStore((state) => state.hydrate);
   const clearSession = useAuthStore((state) => state.clearSession);
   const fingerprint = useAuthStore((state) => state.user?.fingerprint ?? null);
+  const authProvider = useAuthStore((state) => state.user?.authProvider ?? "password");
 
   useEffect(() => { hydrate(); }, [hydrate]);
 
@@ -41,7 +42,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   }
 
   async function signOutAndRemoveIdentity(): Promise<void> {
-    if (!fingerprint || !window.confirm("You can restore it by signing in again with your password.")) return;
+    if (!fingerprint || !window.confirm(authProvider === "google" ? "You can restore this identity later with your ZeroCloud password." : "You can restore it by signing in again with your password.")) return;
     try {
       await resetIdentity(fingerprint);
       clearSession();
@@ -67,7 +68,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <div className="zc-account-popover">
               <Link href="/settings/security">Security settings</Link>
               <button type="button" onClick={signOut}>Sign out</button>
-              <button type="button" onClick={() => void signOutAndRemoveIdentity()}>Sign out and remove my identity from this browser</button>
+              {user.fingerprint && <button type="button" onClick={() => void signOutAndRemoveIdentity()}>Sign out and remove my identity from this browser</button>}
               <Link href="/preflight">Diagnostics</Link>
             </div>
           </details> : <Link className="zc-sign-in" href="/login">Sign in</Link>}

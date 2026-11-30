@@ -13,7 +13,8 @@ import {
 } from "../../components/ui/card";
 import { loginAccount } from "../../lib/auth/api";
 import { useAuthStore } from "../../lib/auth/session";
-import { getPostAuthPath } from "../../lib/auth/returnPath";
+import { getGooglePostAuthPath, getPostAuthPath } from "../../lib/auth/returnPath";
+import { GoogleSignInOption } from "../../components/auth/GoogleSignInOption";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -52,6 +53,7 @@ export default function LoginPage() {
           <CardDescription>Sign in to load or restore your encrypted identity.</CardDescription>
         </CardHeader>
         <CardContent>
+          <GoogleSignInOption returnTo={getGooglePostAuthPath()} />
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block text-sm text-zinc-300">
               Email

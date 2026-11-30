@@ -4,6 +4,7 @@ import {
   open,
   createRecoverableIdentity,
   deriveAccountKeys,
+  deriveIdentityBackupKey,
   fingerprintPublicKey,
   isValidAuthSecret,
   normalizeAccountEmail,
@@ -23,8 +24,9 @@ import { validatePassword } from "./passwordPolicy";
 
 const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
 const preloginSchema = z.object({ kdfIterations: z.number().int(), kdfVersion: z.number().int() });
-const registeredSchema = z.object({ accessToken: z.string().min(1), user: sessionUserSchema });
+const registeredSchema = z.object({ accessToken: z.string().min(1), user: sessionUserSchema, vault: z.boolean().default(true) });
 const loginSchema = registeredSchema.extend({
+  vault: z.literal(true),
   hasBackup: z.boolean(),
   kdfIterations: z.number().int(),
   publicKey: z.string().min(1),
@@ -103,7 +105,7 @@ export async function registerAccount(input: { email: string; password: string; 
     await resetIdentity(identity.fingerprint).catch(() => undefined);
     throw new ApiError("The account was created, but this browser could not save its identity. Sign in again to restore it.", "IDENTITY_STORE_FAILED", 0, error);
   }
-  return { accessToken: response.accessToken, user: response.user };
+  return { accessToken: response.accessToken, user: response.user, vault: response.vault };
 }
 
 export async function loginAccount(input: { email: string; password: string }, onProgress: (message: string) => void = () => undefined): Promise<AuthSession> {
@@ -120,7 +122,7 @@ export async function loginAccount(input: { email: string; password: string }, o
   const response = await request("/auth/login", loginSchema, {
     method: "POST", body: JSON.stringify({ email: normalizeAccountEmail(input.email), authSecret: keys.authSecret }),
   });
-  if (response.fingerprint !== response.user.fingerprint || response.keyAlg !== response.user.keyAlg) {
+  if (response.fingerprint !== response.user.fingerprint || response.keyAlg !== response.user.keyAlg || !response.vault) {
     throw new ApiError("The server returned invalid account identity data", "INVALID_RESPONSE", 500);
   }
   const registeredPublicKey = base64ToBytes(response.publicKey);
@@ -154,12 +156,13 @@ export async function loginAccount(input: { email: string; password: string }, o
     throw new ApiError("Could not activate the restored identity. Try signing in again.", "IDENTITY_STORE_FAILED", 0, error);
   }
   try { await navigator.storage?.persist(); } catch { /* Browser storage persistence is optional. */ }
-  return { accessToken: response.accessToken, user: response.user };
+  return { accessToken: response.accessToken, user: response.user, vault: response.vault };
 }
 
 export async function changeAccountPassword(input: {
   accessToken: string; user: SessionUser; currentPassword: string; newPassword: string;
 }): Promise<string> {
+  if (!input.user.fingerprint || !input.user.keyAlg) throw new ApiError("Set up your ZeroCloud encryption vault before changing account credentials", "VAULT_REQUIRED", 409);
   const policyError = validatePassword(input.newPassword);
   if (policyError) throw new ApiError(policyError, "WEAK_PASSWORD", 400);
   const parameters = await prelogin(input.user.email);
@@ -194,9 +197,88 @@ export async function changeAccountPassword(input: {
   }
 }
 
-export async function getCurrentUser(accessToken: string): Promise<SessionUser> {
-  const response = await request("/me", z.object({ user: sessionUserSchema }), { headers: { authorization: `Bearer ${accessToken}` } });
-  return response.user;
+export async function getCurrentUser(accessToken: string): Promise<{ user: SessionUser; vault: boolean; kdfSalt?: string; kdfIterations?: number; publicKey?: string }> {
+  const response = await request("/me", z.object({ user: sessionUserSchema, vault: z.boolean(), kdfSalt: z.string().optional(), kdfIterations: z.number().int().optional(), publicKey: z.string().optional() }), { headers: { authorization: `Bearer ${accessToken}` } });
+  return {
+    user: response.user,
+    vault: response.vault,
+    ...(response.kdfSalt ? { kdfSalt: response.kdfSalt } : {}),
+    ...(response.kdfIterations !== undefined ? { kdfIterations: response.kdfIterations } : {}),
+    ...(response.publicKey ? { publicKey: response.publicKey } : {}),
+  };
+}
+
+function base64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+export async function createGoogleVault(input: { accessToken: string; user: SessionUser; password: string }): Promise<{ session: AuthSession; identity: RecoverableIdentity }> {
+  if (input.user.authProvider !== "google" || input.user.fingerprint) throw new ApiError("This account cannot set up an encryption vault", "VAULT_ALREADY_SET", 409);
+  const policyError = validatePassword(input.password);
+  if (policyError) throw new ApiError(policyError, "WEAK_PASSWORD", 400);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  let backupKey: CryptoKey;
+  let identity: RecoverableIdentity;
+  try {
+    backupKey = await deriveIdentityBackupKey(input.password, salt, DEFAULT_KDF_ITERATIONS);
+    identity = await createRecoverableIdentity(backupKey, process.env.NEXT_PUBLIC_FORCE_P256 === "true");
+  } catch {
+    throw new ApiError("Could not create your encrypted identity. No vault data was sent.", "VAULT_CREATE_FAILED", 0);
+  }
+  const response = await request("/auth/google/vault", z.object({ vault: z.literal(true), user: sessionUserSchema }), {
+    method: "POST",
+    headers: { authorization: `Bearer ${input.accessToken}` },
+    body: JSON.stringify({
+      publicKey: bytesToBase64(identity.publicKeyRaw), keyAlg: identity.algorithm,
+      fingerprint: identity.fingerprint, kdfSalt: base64Url(salt), kdfIterations: DEFAULT_KDF_ITERATIONS,
+      backup: identity.backup,
+    }),
+  });
+  if (response.user.fingerprint !== identity.fingerprint || response.user.keyAlg !== identity.algorithm) {
+    throw new ApiError("The server returned vault details that did not match this identity", "IDENTITY_MISMATCH", 500);
+  }
+  const refreshed = await getCurrentUser(input.accessToken).catch(() => null);
+  const currentUser = refreshed?.vault && refreshed.user.fingerprint === identity.fingerprint ? refreshed.user : response.user;
+  return { session: { accessToken: input.accessToken, user: currentUser, vault: true }, identity };
+}
+
+export async function restoreGoogleVault(input: { accessToken: string; user: SessionUser; password: string }): Promise<void> {
+  if (input.user.authProvider !== "google" || !input.user.fingerprint || !input.user.keyAlg) throw new ApiError("This Google account has no encryption vault to restore", "VAULT_NOT_SET", 409);
+  const policyError = validatePassword(input.password);
+  if (policyError) throw new ApiError("Could not restore this identity. Check the password and try again.", "RESTORE_FAILED", 400);
+  const metadata = await getCurrentUser(input.accessToken);
+  if (!metadata.kdfSalt || !metadata.kdfIterations || !metadata.publicKey) throw new ApiError("This account is missing encryption recovery data", "BACKUP_NOT_FOUND", 404);
+  const backup = await request("/identity-backup", backupSchema, { headers: { authorization: `Bearer ${input.accessToken}` } });
+  if (backup.alg !== input.user.keyAlg || backup.fingerprint !== input.user.fingerprint) throw new ApiError("Could not restore this identity. Check the password and try again.", "RESTORE_FAILED", 400);
+  let identity: Awaited<ReturnType<typeof restoreIdentityBackup>>;
+  try {
+    const salt = base64ToBytes(metadata.kdfSalt.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - metadata.kdfSalt.length % 4) % 4));
+    const backupKey = await deriveIdentityBackupKey(input.password, salt, metadata.kdfIterations);
+    identity = await restoreIdentityBackup(backup, backupKey, base64ToBytes(metadata.publicKey));
+  } catch {
+    throw new ApiError("Could not restore this identity. Check the password and try again.", "RESTORE_FAILED", 400);
+  }
+  try {
+    await saveIdentity(identity);
+    await setActiveIdentity(identity.fingerprint);
+  } catch {
+    throw new ApiError("The identity was unlocked, but this browser could not store it. Check browser storage and try again.", "IDENTITY_STORE_FAILED", 0);
+  }
+}
+
+const googleExchangeSchema = z.object({
+  accessToken: z.string().min(1),
+  user: sessionUserSchema,
+  vault: z.boolean(),
+  returnTo: z.string(),
+}).passthrough();
+
+export async function exchangeGoogleTicket(ticket: string): Promise<AuthSession & { returnTo: string }> {
+  const response = await request("/auth/google/exchange", googleExchangeSchema, {
+    method: "POST",
+    body: JSON.stringify({ ticket }),
+  });
+  return { accessToken: response.accessToken, user: response.user, vault: response.vault, returnTo: response.returnTo };
 }
 
 export async function loadLocalIdentity(fingerprint?: string) {

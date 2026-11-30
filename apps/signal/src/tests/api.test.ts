@@ -12,9 +12,10 @@ import {
   type IdentityKeyPair,
   type ServerSignalMessage,
 } from "@zerocloud/shared";
-import { SignJWT } from "jose";
+import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createApiRouter } from "../api.js";
+import { createApiRouter, type ApiConfig } from "../api.js";
+import { googleCodeChallenge, verifyGoogleFlowCookie } from "../auth/googleOAuth.js";
 import { migrateDatabase } from "../db/migrate.js";
 import { WorkspaceHub } from "../workspaceHub.js";
 
@@ -39,11 +40,96 @@ if (new URL(testDatabaseUrl).pathname.replace(/^\//, "") !== "zerocloud_test") {
 
 const pool = new Pool({ connectionString: testDatabaseUrl });
 
-function apiClient() {
+function apiClient(config: ApiConfig = testConfig) {
   const app = express();
   app.use(express.json({ limit: "64kb" }));
-  app.use("/api", createApiRouter(pool, testConfig));
+  app.use("/api", createApiRouter(pool, config));
   return request(app);
+}
+
+let googleSigningKey: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
+let googleWrongSigningKey: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
+let googleJwks: JWTVerifyGetKey;
+
+async function signGoogleIdToken(input: {
+  nonce: string;
+  sub?: string;
+  email?: string;
+  emailVerified?: boolean;
+  audience?: string;
+  issuer?: string;
+  expired?: boolean;
+  kid?: string;
+  wrongKey?: boolean;
+}): Promise<string> {
+  const payload = {
+    sub: input.sub ?? "google-subject-123",
+    email: input.email ?? "google@example.test",
+    email_verified: input.emailVerified ?? true,
+    name: "Google Person",
+    nonce: input.nonce,
+  };
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: "RS256", kid: input.kid ?? "google-test-key" })
+    .setIssuer(input.issuer ?? "https://accounts.google.com")
+    .setAudience(input.audience ?? "google-test-client")
+    .setIssuedAt(now)
+    .setExpirationTime(input.expired ? now - 1 : now + 300)
+    .sign(input.wrongKey ? googleWrongSigningKey : googleSigningKey);
+}
+
+function googleApiClient(idTokenSource: string | (() => string)) {
+  const config: ApiConfig = {
+    ...testConfig,
+    GOOGLE_AUTH_ENABLED: true,
+    GOOGLE_CLIENT_ID: "google-test-client",
+    GOOGLE_CLIENT_SECRET: "google-test-client-secret",
+    GOOGLE_REDIRECT_URI: "http://localhost:4000/api/auth/google/callback",
+    WEB_ORIGIN: "http://localhost:3000",
+    GOOGLE_JWKS: googleJwks,
+    GOOGLE_FETCH: async (_input, init) => {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      if (!form.get("code_verifier")) return new Response("missing PKCE verifier", { status: 400 });
+      const idToken = typeof idTokenSource === "string" ? idTokenSource : idTokenSource();
+      return Response.json({ access_token: "google-access-token-never-stored", id_token: idToken, token_type: "Bearer", expires_in: 3600 });
+    },
+  };
+  return apiClient(config);
+}
+
+function createGoogleTestClient() {
+  let idToken = "";
+  return {
+    client: googleApiClient(() => idToken),
+    setToken(token: string) { idToken = token; },
+  };
+}
+
+async function startGoogleFlow(client: ReturnType<typeof apiClient>, query: Record<string, string> = {}) {
+  const start = await client.get("/api/auth/google/start").query(query);
+  const setCookieHeader = start.headers["set-cookie"];
+  const setCookie = (Array.isArray(setCookieHeader) ? setCookieHeader[0] : setCookieHeader) ?? "";
+  const cookiePair = setCookie.split(";", 1)[0] ?? "";
+  const encodedCookie = decodeURIComponent(cookiePair.slice(cookiePair.indexOf("=") + 1));
+  const flow = verifyGoogleFlowCookie(encodedCookie, jwtSecret);
+  if (!flow) throw new Error("OAuth flow cookie was not valid");
+  return { start, cookiePair, flow };
+}
+
+async function issueGoogleTicket(
+  flowOptions: { returnTo?: string; channel?: string } = {},
+  tokenOptions: Omit<Parameters<typeof signGoogleIdToken>[0], "nonce"> & { nonce?: string } = {},
+) {
+  const { client, setToken } = createGoogleTestClient();
+  const { cookiePair, flow } = await startGoogleFlow(client, flowOptions);
+  const token = await signGoogleIdToken({ ...tokenOptions, nonce: tokenOptions.nonce ?? flow.nonce });
+  setToken(token);
+  const callback = await client.get("/api/auth/google/callback")
+    .set("cookie", cookiePair)
+    .query({ code: "authorization-code-must-not-be-logged", state: flow.state });
+  const fragment = new URLSearchParams(new URL(callback.headers.location as string).hash.slice(1));
+  return { client, flow, callback, ticket: fragment.get("ticket"), fragment };
 }
 
 function nextSocketMessage(
@@ -118,16 +204,300 @@ async function loginSecret(email: string, password: string, iterations = 100_000
 }
 
 beforeAll(async () => {
+  const keys = await generateKeyPair("RS256");
+  googleSigningKey = keys.privateKey;
+  const wrongKeys = await generateKeyPair("RS256");
+  googleWrongSigningKey = wrongKeys.privateKey;
+  const jwk = await exportJWK(keys.publicKey);
+  jwk.kid = "google-test-key";
+  jwk.alg = "RS256";
+  jwk.use = "sig";
+  const localJwks = createLocalJWKSet({ keys: [jwk] });
+  googleJwks = localJwks as JWTVerifyGetKey;
   await migrateDatabase(pool);
 });
 beforeEach(async () => {
   await pool.query(
-    "TRUNCATE invites, workspace_keys, workspace_members, workspaces, users CASCADE",
+    "TRUNCATE oauth_tickets, invites, workspace_keys, workspace_members, workspaces, users CASCADE",
   );
 });
 
 afterAll(async () => {
   await pool.end();
+});
+
+describe("Google OAuth authorization code flow", () => {
+  it("starts server-side PKCE and stores state, nonce, verifier, and popup channel in the signed cookie", async () => {
+    const { client } = createGoogleTestClient();
+    const channel = "zcg_AAAAAAAAAAAAAAAAAAAAAA";
+    const { start, flow } = await startGoogleFlow(client, { returnTo: "//evil.example", channel });
+    expect(start.status).toBe(302);
+    expect(start.headers.location).toContain("https://accounts.google.com/o/oauth2/v2/auth?");
+    const authorization = new URL(start.headers.location as string);
+    expect(authorization.searchParams.get("code_challenge")).toBe(googleCodeChallenge(flow.codeVerifier));
+    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorization.searchParams.get("scope")).toBe("openid email profile");
+    expect(authorization.searchParams.get("state")).toBe(flow.state);
+    expect(flow.returnTo).toBe("/workspaces");
+    expect(flow.channelName).toBe(channel);
+    const cookieHeader = start.headers["set-cookie"];
+    const cookie = (Array.isArray(cookieHeader) ? cookieHeader[0] : cookieHeader) ?? "";
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Lax");
+    expect(cookie).toContain("Path=/api/auth/google");
+    expect(cookie).toContain("Max-Age=600");
+    expect(cookie).not.toContain("Secure");
+  });
+
+  it("rejects missing cookies and mismatched state and clears the flow cookie", async () => {
+    const { client } = createGoogleTestClient();
+    const { cookiePair, flow } = await startGoogleFlow(client);
+    const mismatch = await client.get("/api/auth/google/callback")
+      .set("cookie", cookiePair).query({ code: "ignored-code", state: "wrong-state" });
+    expect(new URL(mismatch.headers.location as string).hash).toContain("google_sign_in_failed");
+    const clearedCookie = mismatch.headers["set-cookie"];
+    expect((Array.isArray(clearedCookie) ? clearedCookie[0] : clearedCookie) ?? "").toContain("Max-Age=0");
+    const missing = await client.get("/api/auth/google/callback").query({ code: "ignored-code", state: flow.state });
+    expect(new URL(missing.headers.location as string).hash).toContain("google_sign_in_failed");
+  });
+
+  it("rejects Google's OAuth error callback and clears the flow cookie", async () => {
+    const { client } = createGoogleTestClient();
+    const { cookiePair } = await startGoogleFlow(client);
+    const callback = await client.get("/api/auth/google/callback").set("cookie", cookiePair).query({ error: "access_denied" });
+    expect(new URL(callback.headers.location as string).hash).toContain("google_sign_in_cancelled");
+    const clearCookie = callback.headers["set-cookie"];
+    expect((Array.isArray(clearCookie) ? clearCookie[0] : clearCookie) ?? "").toContain("Max-Age=0");
+  });
+
+  it.each([
+    ["wrong audience", { audience: "other-client" }],
+    ["wrong issuer", { issuer: "https://accounts.google.com.evil.test" }],
+    ["expired token", { expired: true }],
+    ["wrong nonce", { nonce: "wrong-nonce" }],
+    ["unverified email", { emailVerified: false }],
+    ["invalid signature", { wrongKey: true }],
+    ["unknown key ID", { kid: "unknown-google-key" }],
+  ] as const)("rejects an ID token with %s", async (_label, options) => {
+    const result = await issueGoogleTicket({}, options);
+    expect(result.callback.status).toBe(302);
+    expect(new URL(result.callback.headers.location as string).hash).toContain("google_sign_in_failed");
+    const count = await pool.query("SELECT count(*)::int AS count FROM oauth_tickets");
+    expect(count.rows[0]?.count).toBe(0);
+  });
+
+  it("creates a no-vault account and exchanges a ticket once without exposing tokens in redirects", async () => {
+    const result = await issueGoogleTicket({ returnTo: "/" });
+    expect(result.callback.status).toBe(302);
+    const redirect = new URL(result.callback.headers.location as string);
+    expect(redirect.origin).toBe("http://localhost:3000");
+    expect(redirect.pathname).toBe("/auth/google");
+    expect(redirect.search).toBe("");
+    expect(result.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(redirect.hash).toContain(`ticket=${result.ticket}`);
+    expect(redirect.href).not.toContain("authorization-code-must-not-be-logged");
+    expect(redirect.href).not.toContain("google-access-token-never-stored");
+    expect(redirect.href).not.toContain("id_token");
+    expect(redirect.href).not.toContain("access_token");
+
+    const exchanged = await result.client.post("/api/auth/google/exchange").send({ ticket: result.ticket });
+    expect(exchanged.status, JSON.stringify({ ticket: result.ticket, fragment: result.fragment.toString(), error: exchanged.body })).toBe(200);
+    expect(exchanged.body.vault).toBe(false);
+    expect(exchanged.body.returnTo).toBe("/");
+    expect(exchanged.body.user.fingerprint).toBeNull();
+    expect(exchanged.body.user.keyAlg).toBeNull();
+    expect(exchanged.body.user.authProvider).toBe("google");
+    expect(decodeJwt(exchanged.body.accessToken)).not.toHaveProperty("vault");
+    const stored = await pool.query<{ auth_provider: string; google_sub: string; password_hash: string | null; fingerprint: string | null }>(
+      "SELECT auth_provider, google_sub, password_hash, fingerprint FROM users WHERE id = $1",
+      [exchanged.body.user.id],
+    );
+    expect(stored.rows[0]).toMatchObject({ auth_provider: "google", google_sub: "google-subject-123", password_hash: null, fingerprint: null });
+    const me = await result.client.get("/api/me").set("authorization", `Bearer ${exchanged.body.accessToken}`);
+    expect(me.body.vault).toBe(false);
+    expect(me.body.user.authProvider).toBe("google");
+    expect((await result.client.post("/api/auth/google/exchange").send({ ticket: result.ticket })).status).toBe(400);
+  });
+
+  it("sets up a Google vault atomically with a ciphertext-only identity backup", async () => {
+    const oauth = await issueGoogleTicket();
+    const exchange = await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket });
+    expect(exchange.status).toBe(200);
+    const backupKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const identity = await createRecoverableIdentity(backupKey, true);
+    const body = {
+      publicKey: Buffer.from(identity.publicKeyRaw).toString("base64"),
+      keyAlg: identity.algorithm,
+      fingerprint: identity.fingerprint,
+      kdfSalt: Buffer.alloc(16, 7).toString("base64url"),
+      kdfIterations: 100_000,
+      backup: identity.backup,
+    };
+    const setup = await oauth.client.post("/api/auth/google/vault")
+      .set("authorization", `Bearer ${exchange.body.accessToken}`).send(body);
+    expect(setup.status).toBe(201);
+    expect(setup.body).toMatchObject({ vault: true, user: { authProvider: "google", fingerprint: identity.fingerprint, keyAlg: identity.algorithm } });
+    expect(setup.body.kdfSalt).toBe(body.kdfSalt);
+    expect((await pool.query("SELECT fingerprint, kdf_salt, password_hash FROM users WHERE id = $1", [exchange.body.user.id])).rows[0])
+      .toMatchObject({ fingerprint: identity.fingerprint, password_hash: null });
+    const stored = await pool.query("SELECT alg, fingerprint, blob, version FROM identity_backups WHERE user_id = $1", [exchange.body.user.id]);
+    expect(stored.rows).toEqual([body.backup]);
+    expect((await oauth.client.get("/api/me").set("authorization", `Bearer ${exchange.body.accessToken}`)).body)
+      .toMatchObject({ vault: true, kdfSalt: body.kdfSalt, kdfIterations: 100_000, publicKey: body.publicKey });
+    expect((await oauth.client.post("/api/auth/google/vault").set("authorization", `Bearer ${exchange.body.accessToken}`).send(body)).status).toBe(409);
+    expect(body).not.toHaveProperty("password");
+    expect(body).not.toHaveProperty("backupKey");
+  });
+
+  it("rolls back Google vault identity fields if storing the backup fails", async () => {
+    const oauth = await issueGoogleTicket();
+    const exchange = await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket });
+    const backupKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const identity = await createRecoverableIdentity(backupKey, true);
+    await pool.query("INSERT INTO identity_backups (user_id, alg, fingerprint, blob, version) VALUES ($1, $2, $3, $4, 1)", [exchange.body.user.id, identity.algorithm, identity.fingerprint, identity.backup.blob]);
+    const body = { publicKey: Buffer.from(identity.publicKeyRaw).toString("base64"), keyAlg: identity.algorithm, fingerprint: identity.fingerprint, kdfSalt: Buffer.alloc(16, 8).toString("base64url"), kdfIterations: 100_000, backup: identity.backup };
+    const setup = await oauth.client.post("/api/auth/google/vault").set("authorization", `Bearer ${exchange.body.accessToken}`).send(body);
+    expect(setup.status).toBe(500);
+    expect((await pool.query("SELECT fingerprint, kdf_salt FROM users WHERE id = $1", [exchange.body.user.id])).rows[0]).toMatchObject({ fingerprint: null, kdf_salt: null });
+  });
+
+  it("rejects password login for Google accounts with the generic credential response", async () => {
+    const result = await issueGoogleTicket();
+    const exchanged = await result.client.post("/api/auth/google/exchange").send({ ticket: result.ticket });
+    const googleLogin = await result.client.post("/api/auth/login").send({
+      email: "google@example.test",
+      authSecret: await loginSecret("google@example.test", "some-valid-but-unrelated-password"),
+    });
+    const unknownLogin = await result.client.post("/api/auth/login").send({
+      email: "unknown@example.test",
+      authSecret: await loginSecret("unknown@example.test", "some-valid-but-unrelated-password"),
+    });
+    expect(googleLogin.status).toBe(401);
+    expect(googleLogin.body.error).toEqual(unknownLogin.body.error);
+    expect((await result.client.post("/api/auth/prelogin").send({ email: "google@example.test" })).body)
+      .toEqual((await result.client.post("/api/auth/prelogin").send({ email: "unknown@example.test" })).body);
+    expect(exchanged.status).toBe(200);
+    const registerCollision = await register(apiClient(), "google@example.test");
+    expect(registerCollision.status).toBe(409);
+    expect(registerCollision.body.error.code).toBe("EMAIL_EXISTS");
+  });
+
+  it("consumes a ticket for an email collision with a password account", async () => {
+    const client = apiClient();
+    expect((await register(client, "google@example.test")).status).toBe(201);
+    const oauth = await issueGoogleTicket();
+    const collision = await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket });
+    expect(collision.status).toBe(409);
+    expect(collision.body.error).toMatchObject({ code: "ACCOUNT_EXISTS", message: "An account with this email already exists. Sign in with your password." });
+    expect((await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket })).status).toBe(400);
+    const rows = await pool.query("SELECT auth_provider FROM users WHERE email = $1", ["google@example.test"]);
+    expect(rows.rows).toEqual([{ auth_provider: "password" }]);
+  });
+
+  it("allows one of two concurrent exchanges of the same ticket", async () => {
+    const oauth = await issueGoogleTicket();
+    const responses = await Promise.all([
+      oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket }),
+      oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket }),
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 400]);
+    const rows = await pool.query("SELECT count(*)::int AS count FROM users WHERE google_sub = $1", ["google-subject-123"]);
+    expect(rows.rows[0]?.count).toBe(1);
+  });
+
+  it("rejects an expired ticket without creating an account", async () => {
+    const oauth = await issueGoogleTicket();
+    await pool.query("UPDATE oauth_tickets SET expires_at = now() - interval '1 second'");
+    const response = await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("INVALID_OAUTH_TICKET");
+    const users = await pool.query("SELECT count(*)::int AS count FROM users");
+    expect(users.rows[0]?.count).toBe(0);
+  });
+
+  it("creates one account for two concurrent first sign-ins with the same Google sub", async () => {
+    const first = await issueGoogleTicket();
+    const second = await issueGoogleTicket({ returnTo: "/settings/security" });
+    const responses = await Promise.all([
+      first.client.post("/api/auth/google/exchange").send({ ticket: first.ticket }),
+      second.client.post("/api/auth/google/exchange").send({ ticket: second.ticket }),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const rows = await pool.query("SELECT count(*)::int AS count FROM users WHERE google_sub = $1", ["google-subject-123"]);
+    expect(rows.rows[0]?.count).toBe(1);
+  });
+
+  it("handles concurrent email collisions without partial or duplicate accounts", async () => {
+    const makeTicket = (sub: string) => issueGoogleTicket({}, { sub, email: "shared@example.test" });
+    const [first, second] = await Promise.all([makeTicket("google-sub-one"), makeTicket("google-sub-two")]);
+    const responses = await Promise.all([
+      first.client.post("/api/auth/google/exchange").send({ ticket: first.ticket }),
+      second.client.post("/api/auth/google/exchange").send({ ticket: second.ticket }),
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    const rows = await pool.query("SELECT count(*)::int AS count FROM users WHERE email = $1", ["shared@example.test"]);
+    expect(rows.rows[0]?.count).toBe(1);
+  });
+
+  it("keeps the prior email and completes sign-in when a verified email now collides", async () => {
+    const initial = await issueGoogleTicket();
+    const firstSession = await initial.client.post("/api/auth/google/exchange").send({ ticket: initial.ticket });
+    const passwordAccount = await apiClient();
+    expect((await register(passwordAccount, "used@example.test")).status).toBe(201);
+    const changedEmail = await issueGoogleTicket({}, { email: "used@example.test" });
+    const returning = await changedEmail.client.post("/api/auth/google/exchange").send({ ticket: changedEmail.ticket });
+    expect(returning.status, JSON.stringify(returning.body)).toBe(200);
+    expect(returning.body.user.email).toBe("google@example.test");
+    const row = await pool.query("SELECT email FROM users WHERE google_sub = $1", ["google-subject-123"]);
+    expect(row.rows[0]?.email).toBe("google@example.test");
+    expect(firstSession.status).toBe(200);
+  });
+
+  it("updates a returning Google account to an unused verified email", async () => {
+    const initial = await issueGoogleTicket();
+    const created = await initial.client.post("/api/auth/google/exchange").send({ ticket: initial.ticket });
+    const changedEmail = await issueGoogleTicket({}, { email: "updated@example.test" });
+    const returning = await changedEmail.client.post("/api/auth/google/exchange").send({ ticket: changedEmail.ticket });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect(returning.status).toBe(200);
+    expect(returning.body.user.email).toBe("updated@example.test");
+  });
+
+  it("blocks no-vault workspace access based on the database even if a JWT claims vault true", async () => {
+    const oauth = await issueGoogleTicket();
+    const exchanged = await oauth.client.post("/api/auth/google/exchange").send({ ticket: oauth.ticket });
+    const token = await new SignJWT({ vault: true, tokenVersion: 0 })
+      .setProtectedHeader({ alg: "HS256" }).setIssuer("zerocloud").setSubject(exchanged.body.user.id)
+      .setIssuedAt().setExpirationTime("12h").sign(new TextEncoder().encode(jwtSecret));
+    const create = await oauth.client.post("/api/workspaces").set("authorization", `Bearer ${token}`).send({});
+    const list = await oauth.client.get("/api/workspaces").set("authorization", `Bearer ${token}`);
+    const invite = await oauth.client.post(`/api/invites/${crypto.randomUUID()}/accept`).set("authorization", `Bearer ${token}`).send({});
+    for (const response of [create, list, invite]) {
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("VAULT_REQUIRED");
+    }
+
+    const socketServer = new WebSocketServer({ port: 0 });
+    const hub = new WorkspaceHub(pool, jwtSecret);
+    socketServer.on("connection", (socket) => hub.accept(socket));
+    const address = socketServer.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+    const rejected = nextSocketMessage(socket);
+    socket.send(JSON.stringify({ type: "auth", token }));
+    const message = await rejected;
+    expect(message.type).toBe("error");
+    if (message.type === "error") expect(message.code).toBe("VAULT_REQUIRED");
+    socket.close();
+    await new Promise<void>((resolve) => socketServer.close(() => resolve()));
+  });
+
+  it("limits Google flow routes to twenty requests per minute and IP", async () => {
+    const { client } = createGoogleTestClient();
+    for (let attempt = 0; attempt < 20; attempt += 1) expect((await client.get("/api/auth/google/start")).status).toBe(302);
+    const limited = await client.get("/api/auth/google/start");
+    expect(limited.status).toBe(429);
+  });
 });
 
 describe("account API", () => {

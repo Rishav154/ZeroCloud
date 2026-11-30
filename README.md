@@ -47,6 +47,8 @@ Open <http://localhost:3000/register> to create an account. Registration creates
 
 The required local environment values are `DATABASE_URL`, `ALLOWED_ORIGIN`, `WEB_ORIGIN`, and `JWT_SECRET`. `DIRECT_DATABASE_URL` should point to the direct PostgreSQL connection and is used by migrations and backup/restore; locally it can equal `DATABASE_URL`. `JWT_SECRET` must be at least 32 characters. Set `NEXT_PUBLIC_WEB_ORIGIN` to the browser-visible equivalent of `WEB_ORIGIN` for invite URLs. The browser uses `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:4000/api`). `TEST_DATABASE_URL` must point to the separate `zerocloud_test` database.
 
+Google sign-in is optional. See [Google OAuth setup](docs/DEPLOYMENT.md#google-oauth-setup) before enabling it. Keep Google client credentials on the Signal service; only the boolean `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` is configured on the web build.
+
 The Postgres initialization script creates `zerocloud_test` when a new named volume is initialized. Existing volumes do not rerun initialization scripts; if needed, create the test DB once with:
 
 ```sh
@@ -71,6 +73,75 @@ Security limits: backup confidentiality depends on password strength. A server b
 
 Sessions are HS256 JWTs with a 12-hour expiry and a token version. The browser keeps the token in memory and `sessionStorage` so a page reload preserves the session until the tab is closed or the token expires. JavaScript running through an XSS vulnerability can read a `sessionStorage` token.
 
+## Google sign-in and encryption vault
+
+Google proves the account identity through a server-side authorization-code flow with state, nonce, and PKCE. The Signal service verifies Google's signed ID token and identifies accounts by the stable `sub` claim. It stores no Google access or refresh token. A first sign-in lands on Nearby unless a safe `returnTo` was supplied. A new Google account starts with `vault: false`, no identity key, and no workspace access; Nearby remains available without vault setup. Password accounts continue to use the password-derived flow above.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser tab
+  participant S as Signal service
+  participant G as Google
+  participant D as Database
+  B->>S: GET /auth/google/start
+  S-->>B: 302 Google + signed HttpOnly flow cookie
+  B->>G: Authorization code + state
+  G->>S: Callback code + state
+  S->>G: Exchange code + PKCE verifier
+  G-->>S: ID token
+  S->>S: Verify signature, issuer, audience, expiry, nonce, verified email
+  S->>D: Store SHA-256(ticket), identity claims, return path, 5-minute expiry
+  S-->>B: Redirect to /auth/google#ticket=…
+  B->>B: Clear fragment immediately
+  B->>S: POST /auth/google/exchange {ticket}
+  S->>D: Atomically consume ticket and create/find account
+  S-->>B: ZeroCloud session + vault state
+```
+
+For invite sign-in, the same server flow runs in a separate window:
+
+```mermaid
+sequenceDiagram
+  participant I as Invite tab
+  participant P as OAuth popup
+  participant S as Signal service
+  I->>I: Keep invite secret in memory; create random 128-bit channel name
+  I->>P: Open popup directly from click, with channel name
+  P->>S: OAuth code flow
+  S-->>P: Redirect with ticket and channel in fragment
+  P->>P: Clear fragment, then post only ticket
+  P-->>I: BroadcastChannel message: ticket only
+  I->>S: POST ticket to exchange endpoint
+  S-->>I: Session is created in invite tab
+```
+
+For an invite opened in another tab, the invite tab keeps its secret only in memory and opens the Google flow in a popup. The popup fragment contains the ticket and the random channel name; after clearing the fragment, it sends **only the ticket** over that per-attempt `BroadcastChannel`. The original tab consumes the ticket itself, so the session JWT is never broadcast. If a popup is blocked or closes without delivering the ticket, the same-tab fallback warns that the invite must be reopened. Reloading the invite page loses its fragment-held secret; the sender's invite remains available until expiry or revocation.
+
+Google email collisions never link accounts: a Google sign-in matching a password account asks the user to sign in with the password. A Google account is matched only by `sub`; a changed verified email is saved only if it is unused. JWTs contain no `vault` claim. Login and `GET /api/me` return vault status, while every workspace API and authenticated workspace socket checks current database identity state.
+
+### Google encryption vault
+
+The first workspace create, workspace open, or invite redemption prompts a Google user to create a ZeroCloud password or restore an existing vault. The browser derives a backup key from NFKC-normalized password bytes with PBKDF2-HMAC-SHA-256, a random per-account 16-byte salt, and the stored iteration count (600,000 initially). HKDF with the identity-backup info string derives AES-GCM-256. The server receives only the public identity, KDF parameters, and encrypted PKCS#8 backup; the ZeroCloud password and backup key never appear in a request.
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant B as Browser
+  participant S as Signal API
+  U->>B: First workspace action
+  B-->>U: Create your ZeroCloud password
+  Note over B: PBKDF2 + HKDF; generate identity and seal PKCS#8 locally
+  B->>S: POST /api/auth/google/vault {publicKey, keyAlg, fingerprint, kdfSalt, kdfIterations, backup}
+  Note over S: Atomic identity update + ciphertext backup insert
+  S-->>B: vault:true + user identity metadata
+  B->>B: Store non-extractable identity in IndexedDB
+  B->>S: Continue workspace create or invite redemption
+```
+
+On a new device, the workspace gate asks for the ZeroCloud password, fetches `GET /api/identity-backup` and `GET /api/me`, then restores and verifies the same fingerprint before storing the identity. Five failed restores trigger a 30-second client throttle. `POST /api/auth/google/vault` rejects a second setup with 409 and commits the public identity and ciphertext backup in one database transaction. `GET /api/me` returns vault state and, for vault accounts, the salt, iteration count, and public key.
+
+Threat model and limits: a compromised Google account can obtain a ZeroCloud session and account metadata. Before vault setup it holds no identity key or workspace access. After setup, Google alone still cannot decrypt the identity or workspace keys; an attacker with database access gets ciphertext and can attack it offline against the ZeroCloud password. A malicious server deployment that serves altered JavaScript could capture that password. There is no account linking, Google password change, or forgotten ZeroCloud-password recovery; losing that password means the identity and its workspaces cannot be recovered. A successful restore copies the same identity to the new device.
+
 ## Workspaces and key flow
 
 Workspace IDs are generated in the browser. The browser creates a random AES-256-GCM workspace key, seals the workspace name, and wraps the raw workspace key for the creator's identity. The API receives only `name_sealed` and `wrapped_key`; the wrapped key is stored in `workspace_keys` for the owner's current key version. Workspace keys are unwrapped into memory when a workspace is opened and are not persisted in IndexedDB.
@@ -88,7 +159,11 @@ Run migrations with `pnpm db:migrate`. Numbered SQL files under `apps/signal/mig
 | `POST`   | `/api/auth/login`                       | Verify derived credentials and return the registered identity metadata           |
 | `GET`    | `/api/identity-backup`                  | Return the authenticated caller's encrypted identity backup                      |
 | `POST`   | `/api/auth/change-password`             | Replace credentials and encrypted backup; invalidate older sessions              |
-| `GET`    | `/api/me`                               | Return the authenticated account and identity                                    |
+| `GET`    | `/api/me`                               | Return the authenticated account, nullable identity, and current vault state     |
+| `POST`   | `/api/auth/google/vault`                | Atomically create a Google account's public identity and encrypted backup        |
+| `GET`    | `/api/auth/google/start`                | Start Google authorization-code flow with state, nonce, and PKCE                 |
+| `GET`    | `/api/auth/google/callback`             | Verify Google response and issue a one-time ticket                               |
+| `POST`   | `/api/auth/google/exchange`             | Atomically consume a one-time ticket and return a ZeroCloud session              |
 | `POST`   | `/api/workspaces`                       | Create a workspace, owner membership, and self-wrapped key in one transaction    |
 | `GET`    | `/api/workspaces`                       | List the caller's workspaces with role and sealed names                          |
 | `GET`    | `/api/workspaces/:id`                   | Return a member's wrapped key, current version, and member directory             |

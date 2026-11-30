@@ -358,6 +358,10 @@ function WorkspaceDetail() {
   ).length;
   const connectionLabel = signalStatus === "disconnected" ? "Offline" : isJoined ? "Connected" : "Connecting";
 
+  if (!user?.fingerprint || !user.keyAlg) {
+    return <main className="mx-auto max-w-3xl px-6 py-16 text-zinc-400">Workspace access requires an encryption vault.</main>;
+  }
+
   return (
     <main
       className={"zc-page zc-workspace-page" + (dragging ? " is-dragging" : "")}
@@ -582,7 +586,7 @@ function WorkspaceStats({ stats, onlineCount, memberCount }: {
 
 export default function WorkspacePage() {
   return (
-    <AuthGate>
+    <AuthGate requireIdentity>
       <WorkspaceDetail />
     </AuthGate>
   );

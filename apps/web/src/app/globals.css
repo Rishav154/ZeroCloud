@@ -560,6 +560,14 @@ progress { accent-color: var(--zc-accent); }
 .zc-workspace-row-arrow { position: absolute; top: 50%; right: 18px; transform: translateY(-50%); color: var(--zc-secondary); }
 .zc-workspaces-empty { min-height: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; border: 1px dashed var(--zc-border); border-radius: 16px; color: var(--zc-secondary); text-align: center; font-size: 12px; }
 .zc-workspaces-empty p { margin: 0; }
+.zc-google-sign-in-option { margin-bottom: 18px; }
+.zc-google-sign-in-button { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 12px; border: 0; border-radius: 8px; background: #f2f2f2; color: #1f1f1f; font: 500 14px/20px "Google Sans", Arial, sans-serif; text-decoration: none; transition: background .15s ease, box-shadow .15s ease; }
+.zc-google-sign-in-button:hover { background: #e9eaeb; box-shadow: 0 1px 2px rgb(60 64 67 / 30%); }
+.zc-google-sign-in-button:focus-visible { outline: 3px solid var(--zc-accent); outline-offset: 2px; }
+.zc-google-sign-in-button svg { width: 20px; height: 20px; flex: none; }
+.zc-google-divider { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--zc-muted); font: 11px/1 var(--zc-mono); }
+.zc-google-divider span { height: 1px; flex: 1; background: var(--zc-border); }
+.zc-google-sign-in-option p { margin: 0; color: var(--zc-muted); font-size: 11px; line-height: 1.5; }
 .zc-workspace-list-skeleton { min-height: 74px; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 180px; align-items: center; gap: 14px; border: 1px solid var(--zc-border); border-radius: 14px; }
 .zc-workspace-list-skeleton i { width: 180px; }
 .zc-workspace-list-skeleton span { width: min(45%, 240px); }

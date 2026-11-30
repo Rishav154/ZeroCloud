@@ -3,3 +3,9 @@ export function getPostAuthPath(): string {
   const candidate = new URLSearchParams(window.location.search).get("returnTo");
   return candidate && candidate.startsWith("/") && !candidate.startsWith("//") ? candidate : "/workspaces";
 }
+
+export function getGooglePostAuthPath(): string {
+  if (typeof window === "undefined") return "/";
+  const candidate = new URLSearchParams(window.location.search).get("returnTo");
+  return candidate && candidate.startsWith("/") && !candidate.startsWith("//") && !candidate.startsWith("/\\") ? candidate : "/";
+}

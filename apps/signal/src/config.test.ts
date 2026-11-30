@@ -44,4 +44,27 @@ describe("production environment validation", () => {
     });
     expect(local.ALLOWED_ORIGIN).toBe("http://localhost:3000");
   });
+
+  it("requires all Google OAuth environment values only when enabled", () => {
+    expect(parseEnvironment(validProduction).GOOGLE_AUTH_ENABLED).toBe(false);
+    expect(() => parseEnvironment({ ...validProduction, GOOGLE_AUTH_ENABLED: "true" })).toThrow("GOOGLE_CLIENT_ID");
+    const enabled = parseEnvironment({
+      ...validProduction,
+      GOOGLE_AUTH_ENABLED: "true",
+      GOOGLE_CLIENT_ID: "client-id",
+      GOOGLE_CLIENT_SECRET: "client-secret",
+      GOOGLE_REDIRECT_URI: "https://signal.example.test/api/auth/google/callback",
+    });
+    expect(enabled.GOOGLE_AUTH_ENABLED).toBe(true);
+  });
+
+  it("requires HTTPS for production Google redirects", () => {
+    expect(() => parseEnvironment({
+      ...validProduction,
+      GOOGLE_AUTH_ENABLED: "true",
+      GOOGLE_CLIENT_ID: "client-id",
+      GOOGLE_CLIENT_SECRET: "client-secret",
+      GOOGLE_REDIRECT_URI: "http://signal.example.test/api/auth/google/callback",
+    })).toThrow("GOOGLE_REDIRECT_URI");
+  });
 });

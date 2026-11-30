@@ -11,7 +11,7 @@ export {
 } from "./encoding.js";
 export { fingerprintPublicKey, formatFingerprint } from "./fingerprint.js";
 export { generateIdentityKeyPair, type IdentityKeyPair } from "./identity.js";
-export { deriveAccountKeys, normalizeAccountEmail, isValidAuthSecret, createRecoverableIdentity, restoreIdentityBackup, buildIdentityBackupAad, sealIdentityBackup, DEFAULT_KDF_ITERATIONS, KDF_VERSION, IDENTITY_BACKUP_VERSION, type AccountKeys, type IdentityBackup, type RecoverableIdentity } from "./identityBackup.js";
+export { deriveAccountKeys, deriveIdentityBackupKey, normalizeAccountEmail, isValidAuthSecret, createRecoverableIdentity, restoreIdentityBackup, buildIdentityBackupAad, sealIdentityBackup, DEFAULT_KDF_ITERATIONS, KDF_VERSION, IDENTITY_BACKUP_VERSION, type AccountKeys, type IdentityBackup, type RecoverableIdentity } from "./identityBackup.js";
 export { deriveSessionKey } from "./handshake.js";
 export { buildAad, open, seal, type AadContext } from "./seal.js";
 export { AesGcmChunkTransform } from "./chunkCipher.js";

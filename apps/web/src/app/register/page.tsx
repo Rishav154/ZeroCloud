@@ -13,7 +13,8 @@ import {
 } from "../../components/ui/card";
 import { registerAccount } from "../../lib/auth/api";
 import { useAuthStore } from "../../lib/auth/session";
-import { getPostAuthPath } from "../../lib/auth/returnPath";
+import { getGooglePostAuthPath, getPostAuthPath } from "../../lib/auth/returnPath";
+import { GoogleSignInOption } from "../../components/auth/GoogleSignInOption";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -53,6 +54,7 @@ export default function RegisterPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <GoogleSignInOption returnTo={getGooglePostAuthPath()} />
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block text-sm text-zinc-300">
               Display name

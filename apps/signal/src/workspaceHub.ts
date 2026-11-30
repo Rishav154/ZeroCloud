@@ -196,13 +196,18 @@ export class WorkspaceHub {
         state.socket.close(4401, "Invalid session");
         return;
       }
-      const exists = await this.pool.query<{ token_version: number }>(
-        "SELECT token_version FROM users WHERE id = $1",
+      const exists = await this.pool.query<{ token_version: number; fingerprint: string | null }>(
+        "SELECT token_version, fingerprint FROM users WHERE id = $1",
         [userId],
       );
       if (!exists.rowCount || exists.rows[0]?.token_version !== tokenVersion) {
         this.sendError(state, "UNAUTHORIZED", "Invalid or expired session");
         state.socket.close(4401, "Unknown account");
+        return;
+      }
+      if (!exists.rows[0]?.fingerprint) {
+        this.sendError(state, "VAULT_REQUIRED", "A ZeroCloud encryption vault is required for workspace access");
+        state.socket.close(4403, "Workspace vault required");
         return;
       }
       if (this.connectionLimits && !this.connectionLimits.acquireUser(userId)) {

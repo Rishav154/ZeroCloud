@@ -11,12 +11,14 @@ import { useNearbyStore } from "../../lib/nearby/nearby-store";
 import { publicConfig } from "../../lib/config";
 import { acceptInvite, createNearbyWorkspaceInvite, fetchInvite, revokeWorkspaceInvite, type WorkspaceView } from "../../lib/workspaces/api";
 import { loadBlockedFingerprints, saveBlockedFingerprints } from "../../lib/nearby/blockList";
+import { useVaultAccess } from "../auth/VaultAccessProvider";
 
 type NearbyContextValue = { identity: StoredIdentity | null; connect: (peerId: string) => void; enable: (alias: string) => boolean; disable: () => void; sendFile: (peerId: string, file: File) => boolean; sendText: (peerId: string, text: string) => boolean; acceptOffer: (peerId: string, transferId: number) => void; declineOffer: (peerId: string, transferId: number, block?: boolean) => void; cancelFile: (peerId: string, transferId: number) => void; sendInvite: (peerId: string, workspace: WorkspaceView, role: "editor" | "viewer", expiresIn: "1h" | "24h") => Promise<void>; acceptInvite: (inviteId: string) => Promise<string | null>; declineInvite: (inviteId: string) => void; block: (fingerprint: string) => void; unblock: (fingerprint: string) => void };
 const NearbyContext = createContext<NearbyContextValue | null>(null);
 
 export function NearbyProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { accessToken, user, hydrate } = useAuthStore();
+  const { ensureVaultAccess } = useVaultAccess();
   const nearbyEnabled = useNearbyStore((state) => state.enabled);
   const [identity, setIdentity] = useState<StoredIdentity | null>(null);
   const [pendingAlias, setPendingAlias] = useState<string | null>(null);
@@ -132,12 +134,18 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
     if (!payload || !card) return null;
     if (!accessToken || !user) { pendingRedeemRef.current = inviteId; return null; }
     const timer = expiryTimersRef.current.get(inviteId); if (timer) clearTimeout(timer);
-    const invite = await fetchInvite(accessToken, inviteId);
-    await acceptInvite(accessToken, user, invite, payload.secret);
-    managerRef.current?.sendControl(card.peerId, { type: "invite-ack", inviteId, declined: false });
-    pendingSecretsRef.current.delete(inviteId); expiryTimersRef.current.delete(inviteId); useNearbyStore.getState().removeInviteCard(inviteId);
-    return invite.workspaceId;
-  }, [accessToken, user]);
+    let acceptedWorkspaceId: string | null = null;
+    await ensureVaultAccess(async () => {
+      const current = useAuthStore.getState();
+      if (!current.accessToken || !current.user) throw new Error("Sign in to continue.");
+      const invite = await fetchInvite(current.accessToken, inviteId);
+      await acceptInvite(current.accessToken, current.user, invite, payload.secret);
+      acceptedWorkspaceId = invite.workspaceId;
+      managerRef.current?.sendControl(card.peerId, { type: "invite-ack", inviteId, declined: false });
+      pendingSecretsRef.current.delete(inviteId); expiryTimersRef.current.delete(inviteId); useNearbyStore.getState().removeInviteCard(inviteId);
+    });
+    return acceptedWorkspaceId;
+  }, [accessToken, ensureVaultAccess, user]);
   useEffect(() => {
     const inviteId = pendingRedeemRef.current;
     if (!inviteId || !accessToken || !user) return;

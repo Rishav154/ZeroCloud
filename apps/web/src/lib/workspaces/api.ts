@@ -14,7 +14,7 @@ import { z } from "zod";
 import { getOrCreateIdentity, loadVerifiedFingerprints, pinWorkspaceMemberKey, type PinResult } from "../identity/identityStore";
 import { workspaceKeyring } from "./keyring";
 import { ApiError } from "../auth/api";
-import type { SessionUser } from "../auth/session";
+import { hasVaultIdentity, type SessionUser, type VaultSessionUser } from "../auth/session";
 
 const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
 
@@ -111,7 +111,12 @@ async function apiRequest<T>(
   return parsed.data;
 }
 
+function assertVaultUser(user: SessionUser): asserts user is VaultSessionUser {
+  if (!hasVaultIdentity(user)) throw new ApiError("Set up your ZeroCloud encryption vault before using workspaces", "VAULT_REQUIRED", 409);
+}
+
 function sessionAlgorithm(user: SessionUser): IdentityAlgorithm {
+  assertVaultUser(user);
   return user.keyAlg;
 }
 
@@ -120,6 +125,7 @@ export async function createWorkspace(
   user: SessionUser,
   name: string,
 ): Promise<string> {
+  assertVaultUser(user);
   const identity = await getOrCreateIdentity(
     process.env.NEXT_PUBLIC_FORCE_P256 === "true",
   );
@@ -178,6 +184,7 @@ export async function loadWorkspace(
   user: SessionUser,
   workspaceId: string,
 ): Promise<WorkspaceView> {
+  assertVaultUser(user);
   const identity = await getOrCreateIdentity(
     process.env.NEXT_PUBLIC_FORCE_P256 === "true",
   );
@@ -428,6 +435,7 @@ export async function removeWorkspaceMember(
   userId: string,
   confirmRecipients: (workspace: WorkspaceView) => Promise<boolean>,
 ): Promise<void> {
+  assertVaultUser(user);
   const identity = await getOrCreateIdentity(process.env.NEXT_PUBLIC_FORCE_P256 === "true");
   let latest = workspace;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -471,6 +479,7 @@ export async function rotateWorkspaceKey(
   workspace: WorkspaceView,
   confirmRecipients: (workspace: WorkspaceView) => Promise<boolean>,
 ): Promise<void> {
+  assertVaultUser(user);
   const identity = await getOrCreateIdentity(process.env.NEXT_PUBLIC_FORCE_P256 === "true");
   let latest = workspace;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -528,6 +537,7 @@ export async function acceptInvite(
   invite: z.infer<typeof inviteMetaSchema>["invite"],
   secretBase64Url: string,
 ): Promise<void> {
+  assertVaultUser(user);
   const identity = await getOrCreateIdentity(
     process.env.NEXT_PUBLIC_FORCE_P256 === "true",
   );

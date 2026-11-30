@@ -755,7 +755,7 @@ html:has(.zc-nearby-app), body:has(.zc-nearby-app) { width: 100%; height: 100%; 
   .zc-nearby .zc-nearby-alias-title { font-size: 8px; }
   .zc-nearby .zc-nearby-alias input { width: clamp(72px, 30vw, 132px); max-width: none; font-size: 14px; }
   .zc-nearby .zc-nearby-alias-change { min-height: 28px; padding: 0 8px; font-size: 9px; }
-  .zc-drop-hint { right: 14px; bottom: calc(126px + env(safe-area-inset-bottom)); max-width: calc(100vw - 28px); gap: 7px; }
+  .zc-drop-hint { display: none; }
   .zc-drop-hint > span { width: 27px; height: 27px; font-size: 15px; }
   .zc-drop-hint strong { font-size: 8px; }
   .zc-drop-hint small { font-size: 9px; }

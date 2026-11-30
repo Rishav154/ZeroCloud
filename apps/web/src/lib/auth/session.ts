@@ -10,6 +10,7 @@ export const sessionUserSchema = z.object({
   authProvider: z.enum(["password", "google"]).default("password"),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   keyAlg: z.enum(["X25519", "P-256"]).nullable(),
+  createdAt: z.string().datetime().optional(),
 });
 
 export type SessionUser = z.infer<typeof sessionUserSchema>;
@@ -33,12 +34,13 @@ type AuthState = {
   ready: boolean;
   hydrate: () => void;
   setSession: (session: AuthSession) => void;
+  updateUser: (user: SessionUser) => void;
   clearSession: () => void;
 };
 
 const SESSION_KEY = "zerocloud.session";
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   accessToken: null,
   user: null,
   vault: false,
@@ -68,6 +70,13 @@ export const useAuthStore = create<AuthState>((set) => ({
     if (session.user.fingerprint) void setActiveIdentity(session.user.fingerprint).catch(() => undefined);
     else void clearActiveIdentity().catch(() => undefined);
     set({ ...session, ready: true });
+  },
+  updateUser: (user) => {
+    const current = get();
+    if (!current.accessToken) return;
+    const session = { accessToken: current.accessToken, user, vault: current.vault };
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    set({ user });
   },
   clearSession: () => {
     workspaceKeyring.clearAll();

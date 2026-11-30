@@ -10,3 +10,5 @@ backups/
 *.log
 *.tsbuildinfo
 apps/signal/src/build-info.generated.ts
+apps/web/src/files/
+Claude_Chats

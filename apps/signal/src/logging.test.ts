@@ -35,6 +35,8 @@ describe("structured log redaction", () => {
           token: "token-secret",
           ticket: "ticket-secret",
           code: "oauth-code-secret",
+          roomCode: "K7Q2MX",
+          room_code: "K7Q2MX",
           state: "oauth-state-secret",
           id_token: "id-token-secret",
           access_token: "access-token-secret",
@@ -62,6 +64,7 @@ describe("structured log redaction", () => {
       "token-secret",
       "ticket-secret",
       "oauth-code-secret",
+      "K7Q2MX",
       "oauth-state-secret",
       "id-token-secret",
       "access-token-secret",
@@ -75,7 +78,7 @@ describe("structured log redaction", () => {
     ]) {
       expect(output).not.toContain(value);
     }
-    expect(output.match(/\[REDACTED\]/g)).toHaveLength(22);
+    expect(output.match(/\[REDACTED\]/g)).toHaveLength(24);
   });
 
   it("allows only the short nearby group ID in nearby diagnostics", () => {

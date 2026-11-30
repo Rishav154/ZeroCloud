@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64ToBytes, bytesToBase64, createRecoverableIdentity, deriveIdentityBackupKey } from "@zerocloud/shared";
-import { createGoogleVault, registerAccount, restoreGoogleVault } from "./api";
+import { base64ToBytes, bytesToBase64, createRecoverableIdentity, deriveIdentityBackupKey, deriveIdentityBackupAuthSecret } from "@zerocloud/shared";
+import { changeGoogleVaultPassword, createGoogleVault, registerAccount, restoreGoogleVault } from "./api";
 import type { SessionUser } from "./session";
 
 vi.mock("../identity/identityStore", () => ({
@@ -42,11 +42,12 @@ describe("Google vault client", () => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         expect(body).not.toHaveProperty("password");
         expect(body).not.toHaveProperty("backupKey");
+        expect(body.vaultAuthSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
         const currentUser = { ...user, fingerprint: body.fingerprint as string, keyAlg: body.keyAlg as "X25519" | "P-256" };
         return Response.json({ vault: true, user: currentUser }, { status: 201 });
       }
       expect(path.endsWith("/me")).toBe(true);
-      return Response.json({ vault: true, user: { ...user, fingerprint: "a".repeat(64), keyAlg: "P-256" }, kdfSalt: "AAAAAAAAAAAAAAAAAAAAAA", kdfIterations: 600000, publicKey: "AA==" });
+      return Response.json({ vault: true, user: { ...user, fingerprint: "a".repeat(64), keyAlg: "P-256", createdAt: "2026-01-01T00:00:00.000Z" }, kdfSalt: "AAAAAAAAAAAAAAAAAAAAAA", kdfIterations: 600000, publicKey: "AA==" });
     });
     vi.stubGlobal("fetch", fetchSpy);
     const result = await createGoogleVault({ accessToken: "session", user, password: "A strong personal phrase 2026" });
@@ -61,7 +62,7 @@ describe("Google vault client", () => {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const backupKey = await deriveIdentityBackupKey("A strong personal phrase 2026", salt, 100000);
     const identity = await createRecoverableIdentity(backupKey, true);
-    const vaultUser: SessionUser = { ...user, fingerprint: identity.fingerprint, keyAlg: identity.algorithm };
+    const vaultUser: SessionUser = { ...user, fingerprint: identity.fingerprint, keyAlg: identity.algorithm, createdAt: "2026-01-01T00:00:00.000Z" };
     const encodedSalt = bytesToBase64(salt).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
     const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
       expect(init?.method).toBeUndefined();
@@ -75,5 +76,31 @@ describe("Google vault client", () => {
     await expect(restoreGoogleVault({ accessToken: "session", user: vaultUser, password: "A different personal phrase 2026" })).rejects.toMatchObject({ code: "RESTORE_FAILED", message: "Could not restore this identity. Check the password and try again." });
     expect(fetchSpy.mock.calls.every(([, init]) => init?.body === undefined)).toBe(true);
     expect(base64ToBytes(bytesToBase64(salt))).toEqual(salt);
+  });
+
+  it("changes the Google encryption password using derived secrets and a re-encrypted backup", async () => {
+    const oldPassword = "A strong personal phrase 2026";
+    const newPassword = "A different strong phrase 2027";
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const backupKey = await deriveIdentityBackupKey(oldPassword, salt, 100000);
+    const identity = await createRecoverableIdentity(backupKey, true);
+    const vaultUser: SessionUser = { ...user, fingerprint: identity.fingerprint, keyAlg: identity.algorithm, createdAt: "2026-01-01T00:00:00.000Z" };
+    const encodedSalt = bytesToBase64(salt).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/me")) return Response.json({ user: vaultUser, vault: true, kdfSalt: encodedSalt, kdfIterations: 100000 });
+      if (path.endsWith("/identity-backup")) return Response.json(identity.backup);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body.oldAuthSecret).toBe(await deriveIdentityBackupAuthSecret(oldPassword, salt, 100000));
+      const nextSalt = base64ToBytes(String(body.newKdfSalt).replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - String(body.newKdfSalt).length % 4) % 4));
+      expect(body.newAuthSecret).toBe(await deriveIdentityBackupAuthSecret(newPassword, nextSalt, 600000));
+      expect(body).not.toHaveProperty("currentPassword");
+      expect(body).not.toHaveProperty("newPassword");
+      expect(body.newBackup).toMatchObject({ fingerprint: identity.fingerprint, alg: identity.algorithm });
+      return Response.json({ changed: true });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    await expect(changeGoogleVaultPassword({ accessToken: "session", user: vaultUser, currentPassword: oldPassword, newPassword })).resolves.toBeUndefined();
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 });

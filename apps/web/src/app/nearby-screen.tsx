@@ -3,7 +3,7 @@
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "motion/react";
 import QRCode from "qrcode";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { TransferProgress } from "../components/DynamicVisuals";
@@ -14,6 +14,7 @@ import { useNearbyStore } from "../lib/nearby/nearby-store";
 import { requiresUnverifiedInviteConfirmation } from "../lib/nearby/policy";
 import { createAlias, loadAlias, saveAlias } from "../lib/nearby/aliases";
 import { listWorkspaces, type WorkspaceView } from "../lib/workspaces/api";
+import { normalizeNearbyRoomCode } from "@zerocloud/shared";
 
 function Glyph({ seed, size = "large" }: { seed: string; size?: "small" | "large" }): ReactNode {
   return <IdentityGlyph seed={seed} size={size === "small" ? "small" : "default"} />;
@@ -67,10 +68,10 @@ export default function NearbyPage() {
   const inviteCards = useNearbyStore((state) => state.inviteCards);
   const inviteStatuses = useNearbyStore((state) => state.inviteStatuses);
   const blocked = useNearbyStore((state) => state.blocked);
+  const room = useNearbyStore((state) => state.room);
+  const roomMessage = useNearbyStore((state) => state.roomMessage);
   const identity = nearby.identity;
   const [alias, setAlias] = useState("Amber Acorn");
-  const [aliasReady, setAliasReady] = useState(false);
-  const autoStartNearby = useRef(false);
   const [ownedWorkspaces, setOwnedWorkspaces] = useState<WorkspaceView[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [inviteRole, setInviteRole] = useState<"editor" | "viewer">("editor");
@@ -83,6 +84,9 @@ export default function NearbyPage() {
   const [textTarget, setTextTarget] = useState<string | null>(null);
   const [textValue, setTextValue] = useState("");
   const [textPending, setTextPending] = useState(false);
+  const [showRoomSheet, setShowRoomSheet] = useState(false);
+  const [roomInput, setRoomInput] = useState("");
+  const [now, setNow] = useState(Date.now());
   const picker = useRef<HTMLInputElement>(null);
   const targetPeer = useRef<string | null>(null);
 
@@ -113,13 +117,7 @@ export default function NearbyPage() {
     document.addEventListener("pointerdown", closeMenusOutside);
     return () => document.removeEventListener("pointerdown", closeMenusOutside);
   }, []);
-  useEffect(() => { setAlias(loadAlias()); setAliasReady(true); setShowNote(localStorage.getItem("zc-nearby-note-dismissed") !== "1"); }, []);
-  useEffect(() => {
-    if (!identity || !aliasReady || autoStartNearby.current) return;
-    autoStartNearby.current = true;
-    if (!enabled) nearby.enable(alias);
-  }, [alias, aliasReady, enabled, identity, nearby.enable]);
-  useEffect(() => () => nearby.disable(), []);
+  useEffect(() => { setAlias(loadAlias()); setShowNote(localStorage.getItem("zc-nearby-note-dismissed") !== "1"); }, []);
   useEffect(() => {
     if (!accessToken || !user) { setOwnedWorkspaces([]); return; }
     void listWorkspaces(accessToken, user).then((items) => setOwnedWorkspaces(items.filter((item) => item.role === "owner"))).catch(() => setOwnedWorkspaces([]));
@@ -127,6 +125,7 @@ export default function NearbyPage() {
   useEffect(() => {
     void QRCode.toDataURL(window.location.origin, { width: 144, margin: 1, color: { dark: "#eceee8", light: "#0f1110" } }).then(setSiteQr).catch(() => setSiteQr(null));
   }, []);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   useEffect(() => {
     const paste = (event: ClipboardEvent): void => {
       if (event.target !== document.body) return;
@@ -141,10 +140,6 @@ export default function NearbyPage() {
     return () => window.removeEventListener("paste", paste);
   }, [nearby, peers, textTarget]);
 
-  const toggleVisible = useCallback((): void => {
-    if (enabled) nearby.disable();
-    else if (identity) { saveAlias(alias); nearby.enable(alias.trim() || createAlias()); }
-  }, [alias, enabled, identity, nearby]);
   function updateAlias(value: string): void {
     setAlias(value);
     saveAlias(value);
@@ -196,13 +191,15 @@ export default function NearbyPage() {
           <div className="zc-you-rings" aria-hidden="true"><i /><i /><i /></div>
           <div className="zc-you-avatar"><Glyph seed={identity?.fingerprint ?? alias} /></div>
           <p className="zc-presence-caption">{enabled ? `Visible as ${alias} on this network` : "You are not visible on this network"}</p>
-          <button className="zc-presence-caption zc-visibility-button" type="button" aria-pressed={enabled} onClick={toggleVisible}>{enabled ? "YOU · VISIBLE" : "YOU · HIDDEN"}</button>
+          <span className="zc-presence-caption">{enabled ? "YOU · VISIBLE" : "YOU · HIDDEN"}</span>
         </div>
-        {peers.length > 8 ? <div className="zc-device-grid" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index))}</AnimatePresence></div> : <div className="zc-device-orbit" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index))}</AnimatePresence></div>}
+        {peers.length > 8 ? <div className="zc-device-grid" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index, peer.candidateType))}</AnimatePresence></div> : <div className="zc-device-orbit" data-count={peers.length} aria-label="Nearby devices"><AnimatePresence initial={false}>{peers.map((peer, index) => renderDevice(peer.peerId, peer.alias, peer.fingerprint, peer.state, peer.error, index, peer.candidateType))}</AnimatePresence></div>}
       </section>
 
-      <div className="zc-nearby-alias"><span className="zc-nearby-alias-title">YOUR ALIAS</span><input aria-label="Your alias" maxLength={24} value={alias} onChange={(event) => setAlias(event.target.value)} onBlur={() => updateAlias(alias)} /><button type="button" className="zc-nearby-alias-change" aria-label="Generate a new alias" onClick={() => updateAlias(createAlias())}>New alias</button></div>
+      <div className="zc-nearby-bottom-controls"><div className="zc-nearby-alias"><span className="zc-nearby-alias-title">YOUR ALIAS</span><input aria-label="Your alias" maxLength={24} value={alias} onChange={(event) => setAlias(event.target.value)} onBlur={() => updateAlias(alias)} /><button type="button" className="zc-nearby-alias-change" aria-label="Generate a new alias" onClick={() => updateAlias(createAlias())}>New alias</button></div><button className="zc-text-button zc-room-open" type="button" onClick={() => { setShowRoomSheet(true); if (!room) nearby.createRoom(); }}>Connect another device</button></div>
       <div className={`zc-nearby-network-status${enabled ? " is-visible" : ""}`} aria-live="polite"><i />{enabled ? `VISIBLE AS ${alias} · ${peers.length} DEVICES ON THIS NETWORK` : "NOT VISIBLE ON THIS NETWORK"}</div>
+      {room && <div className="zc-nearby-network-status is-visible" aria-live="polite">IN ROOM {room.code.slice(0, 3)} {room.code.slice(3)} · {peers.length + 1} DEVICES <button className="zc-text-button" onClick={nearby.leaveRoom}>Leave</button></div>}
+      {roomMessage && <div className="zc-nearby-network-status is-visible" role="status">{roomMessage}</div>}
 
       <div className="zc-drop-hint"><span aria-hidden="true">↓</span><div><strong>DROP FILES ON A DEVICE</strong><small>or click a nearby device</small></div></div>
       <button className={`zc-nearby-edge-tab${showOpenPanel ? " is-open" : ""}`} type="button" aria-expanded={showOpenPanel} aria-controls="zc-nearby-drawer" onClick={() => setShowOpenPanel((value) => !value)}>
@@ -219,7 +216,7 @@ export default function NearbyPage() {
       {offers.length > 0 && <section className="zc-incoming-list" aria-live="polite" aria-label="Incoming transfers">{offers.filter((offer) => offer.state === "pending" || offer.state === "receiving" || offer.state === "done" || offer.state === "failed").map((offer) => {
         const progress = transfers.find((item) => item.peerId === offer.peerId && item.transferId === offer.transferId)?.progress;
         return <m.article key={`${offer.peerId}:${offer.transferId}`} className="zc-incoming-card" initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reducedMotion ? 0.12 : 0.22 }}>
-        <div className="zc-incoming-avatar"><Glyph seed={offer.fingerprint} size="small" /></div><div className="zc-incoming-content"><div className="zc-incoming-title"><strong>{offer.alias}</strong><span> wants to send a file</span></div><p>{offer.metadata.name} · {fileSize(offer.metadata.size)}</p>{offer.state === "receiving" && <progress className="zc-progress" value={progress} max={1} aria-label={`Receiving ${offer.metadata.name}${progress !== undefined ? ` ${Math.round(progress * 100)}%` : ""}`} />}{offer.error && <p className="zc-error-copy">{offer.error}</p>}
+        <div className="zc-incoming-avatar"><Glyph seed={offer.fingerprint} size="small" /></div><div className="zc-incoming-content"><div className="zc-incoming-title"><strong>{offer.alias}</strong>{peersById[offer.peerId]?.sources.includes("room") && <span className="zc-room-tag">From room</span>}<span> wants to send a file</span></div><p>{offer.metadata.name} · {fileSize(offer.metadata.size)}</p>{offer.state === "receiving" && <progress className="zc-progress" value={progress} max={1} aria-label={`Receiving ${offer.metadata.name}${progress !== undefined ? ` ${Math.round(progress * 100)}%` : ""}`} />}{offer.error && <p className="zc-error-copy">{offer.error}</p>}
         {offer.state === "pending" && <div className="zc-actions"><Button onClick={() => nearby.acceptOffer(offer.peerId, offer.transferId)}>Accept</Button><Button variant="outline" onClick={() => nearby.declineOffer(offer.peerId, offer.transferId)}>Decline</Button><details className="zc-menu"><summary aria-label={`More actions for ${offer.alias}`}>More</summary><button onClick={() => { nearby.declineOffer(offer.peerId, offer.transferId); nearby.block(offer.fingerprint); }}>Block sender</button></details></div>}
         {offer.state === "receiving" && <Button variant="outline" onClick={() => nearby.cancelFile(offer.peerId, offer.transferId)}>Cancel</Button>}
         {offer.state === "done" && offer.blob && <div className="zc-actions"><Button onClick={() => downloadOffer(offer.blob!, offer.metadata.name)}>Download</Button><Button variant="outline" onClick={() => useNearbyStore.getState().removeOffer(offer.peerId, offer.transferId)}>Dismiss</Button></div>}
@@ -245,10 +242,19 @@ export default function NearbyPage() {
           {textPending && <p className="zc-dialog-copy">Connecting securely… your message will send when ready.</p>}
         </form>
       </Dialog>
+      <Dialog open={showRoomSheet} onClose={() => setShowRoomSheet(false)} title="Connect another device" className="zc-room-dialog">
+        <div className="zc-room-panel">
+          {room ? <><div className="zc-room-code-row"><p className="zc-room-code">{room.code.slice(0, 3)} {room.code.slice(3)}</p><Button variant="outline" onClick={() => void navigator.clipboard.writeText(`${room.code.slice(0, 3)} ${room.code.slice(3)}`)}>Copy</Button></div><p className="zc-dialog-copy">{peers.length + 1} devices · {Math.floor(Math.max(0, room.expiresAt - now) / 60_000)}:{String(Math.floor((Math.max(0, room.expiresAt - now) % 60_000) / 1000)).padStart(2, "0")} left</p>{room.host && <label className="zc-room-lock">Lock room<input aria-label="Lock room" type="checkbox" checked={room.locked} onChange={(event) => nearby.lockRoom(event.target.checked)} /></label>}</> : <p className="zc-dialog-copy">Creating a room code…</p>}
+          <form className="zc-room-join-form" onSubmit={(event) => { event.preventDefault(); if (normalizeNearbyRoomCode(roomInput)) nearby.joinRoom(roomInput); }}><label htmlFor="nearby-room-code">Enter a room code</label><input id="nearby-room-code" className="zc-room-code-input" inputMode="text" autoCapitalize="characters" autoComplete="off" maxLength={8} placeholder="K7Q 2MX" value={roomInput} onChange={(event) => setRoomInput(event.target.value.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1"))} /></form>
+          {roomMessage && <p className="zc-error-copy" role="status">{roomMessage}</p>}
+          <p className="zc-dialog-copy">Only share a code with people you trust. Room peers can see your public IP through the connection.</p>
+          {room && <Button variant="outline" onClick={() => { nearby.leaveRoom(); setShowRoomSheet(false); }}>Leave room</Button>}
+        </div>
+      </Dialog>
     </main>
   </LazyMotion>;
 
-  function renderDevice(peerId: string, peerAlias: string, fingerprint: string, state: string, error?: string | null, index = 0): ReactNode {
+  function renderDevice(peerId: string, peerAlias: string, fingerprint: string, state: string, error?: string | null, index = 0, candidateType: "relay" | "direct" | null = null): ReactNode {
     const peer = peersById[peerId];
     const progress = useNearbyStore.getState().transfers.find((item) => item.peerId === peerId && item.state === "sending")?.progress;
     const secure = state === "secure";
@@ -262,7 +268,7 @@ export default function NearbyPage() {
     }} onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add("is-drop-target"); }} onDragLeave={(event) => event.currentTarget.classList.remove("is-drop-target")} onDrop={(event) => sendDropped(peerId, event)}>
       <button className="zc-device-main" onClick={() => secure ? selectFiles(peerId) : nearby.connect(peerId)} aria-label={`${secure ? "Choose files to send to" : "Connect to"} ${peerAlias}`}>
         <span className="zc-device-avatar"><Glyph seed={fingerprint} />{progress !== undefined && <TransferProgress progress={progress} />}</span>
-        <strong className="zc-device-name">{peerAlias}</strong><span className="zc-device-status"><i />{DeviceState({ state, ...(progress !== undefined ? { progress } : {}) })}</span>
+        <strong className="zc-device-name">{peerAlias}{peer?.sources.includes("room") && <span className="zc-room-tag">ROOM</span>}{candidateType && peer?.sources.includes("room") && <span className="zc-room-tag">{candidateType === "relay" ? "RELAYED" : "DIRECT"}</span>}</strong><span className="zc-device-status"><i />{DeviceState({ state, ...(progress !== undefined ? { progress } : {}) })}</span>
       </button>
       <details className="zc-menu zc-device-menu" onToggle={(event) => {
         const device = event.currentTarget.closest<HTMLElement>(".zc-device");

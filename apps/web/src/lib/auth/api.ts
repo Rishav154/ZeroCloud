@@ -5,6 +5,7 @@ import {
   createRecoverableIdentity,
   deriveAccountKeys,
   deriveIdentityBackupKey,
+  deriveIdentityBackupAuthSecret,
   fingerprintPublicKey,
   isValidAuthSecret,
   normalizeAccountEmail,
@@ -16,6 +17,7 @@ import {
   type AccountKeys,
   type RecoverableIdentity,
   type IdentityAlgorithm,
+  updateDisplayNameSchema,
 } from "@zerocloud/shared";
 import { z } from "zod";
 import { sessionUserSchema, type AuthSession, type SessionUser } from "./session";
@@ -198,7 +200,7 @@ export async function changeAccountPassword(input: {
 }
 
 export async function getCurrentUser(accessToken: string): Promise<{ user: SessionUser; vault: boolean; kdfSalt?: string; kdfIterations?: number; publicKey?: string }> {
-  const response = await request("/me", z.object({ user: sessionUserSchema, vault: z.boolean(), kdfSalt: z.string().optional(), kdfIterations: z.number().int().optional(), publicKey: z.string().optional() }), { headers: { authorization: `Bearer ${accessToken}` } });
+  const response = await request("/me", z.object({ user: sessionUserSchema.extend({ createdAt: z.string().datetime() }), vault: z.boolean(), kdfSalt: z.string().optional(), kdfIterations: z.number().int().optional(), publicKey: z.string().optional() }), { headers: { authorization: `Bearer ${accessToken}` } });
   return {
     user: response.user,
     vault: response.vault,
@@ -206,6 +208,16 @@ export async function getCurrentUser(accessToken: string): Promise<{ user: Sessi
     ...(response.kdfIterations !== undefined ? { kdfIterations: response.kdfIterations } : {}),
     ...(response.publicKey ? { publicKey: response.publicKey } : {}),
   };
+}
+
+export async function updateAccountDisplayName(accessToken: string, displayName: string): Promise<SessionUser> {
+  const input = updateDisplayNameSchema.parse({ displayName });
+  const response = await request("/me", z.object({ user: sessionUserSchema.extend({ createdAt: z.string().datetime() }) }), {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify(input),
+  });
+  return response.user;
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -219,9 +231,11 @@ export async function createGoogleVault(input: { accessToken: string; user: Sess
   const salt = crypto.getRandomValues(new Uint8Array(16));
   let backupKey: CryptoKey;
   let identity: RecoverableIdentity;
+  let vaultAuthSecret: string;
   try {
     backupKey = await deriveIdentityBackupKey(input.password, salt, DEFAULT_KDF_ITERATIONS);
     identity = await createRecoverableIdentity(backupKey, process.env.NEXT_PUBLIC_FORCE_P256 === "true");
+    vaultAuthSecret = await deriveIdentityBackupAuthSecret(input.password, salt, DEFAULT_KDF_ITERATIONS);
   } catch {
     throw new ApiError("Could not create your encrypted identity. No vault data was sent.", "VAULT_CREATE_FAILED", 0);
   }
@@ -231,6 +245,7 @@ export async function createGoogleVault(input: { accessToken: string; user: Sess
     body: JSON.stringify({
       publicKey: bytesToBase64(identity.publicKeyRaw), keyAlg: identity.algorithm,
       fingerprint: identity.fingerprint, kdfSalt: base64Url(salt), kdfIterations: DEFAULT_KDF_ITERATIONS,
+      vaultAuthSecret,
       backup: identity.backup,
     }),
   });
@@ -240,6 +255,55 @@ export async function createGoogleVault(input: { accessToken: string; user: Sess
   const refreshed = await getCurrentUser(input.accessToken).catch(() => null);
   const currentUser = refreshed?.vault && refreshed.user.fingerprint === identity.fingerprint ? refreshed.user : response.user;
   return { session: { accessToken: input.accessToken, user: currentUser, vault: true }, identity };
+}
+
+export async function changeGoogleVaultPassword(input: {
+  accessToken: string; user: SessionUser; currentPassword: string; newPassword: string;
+}): Promise<void> {
+  if (input.user.authProvider !== "google" || !input.user.fingerprint || !input.user.keyAlg) {
+    throw new ApiError("A Google encryption vault is required to change this password", "VAULT_REQUIRED", 409);
+  }
+  const policyError = validatePassword(input.newPassword);
+  if (policyError) throw new ApiError(policyError, "WEAK_PASSWORD", 400);
+  const metadata = await getCurrentUser(input.accessToken);
+  if (!metadata.kdfSalt || !metadata.kdfIterations) throw new ApiError("Encryption recovery data is unavailable", "BACKUP_NOT_FOUND", 404);
+  const backup = await request("/identity-backup", backupSchema, { headers: { authorization: `Bearer ${input.accessToken}` } });
+  if (backup.alg !== input.user.keyAlg || backup.fingerprint !== input.user.fingerprint) {
+    throw new ApiError("The encrypted identity does not match this account", "INVALID_BACKUP", 400);
+  }
+  let oldVaultAuthSecret: string;
+  let newVaultAuthSecret: string;
+  let privateKeyBytes: Uint8Array;
+  const currentSalt = base64ToBytes(metadata.kdfSalt.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - metadata.kdfSalt.length % 4) % 4));
+  try {
+    oldVaultAuthSecret = await deriveIdentityBackupAuthSecret(input.currentPassword, currentSalt, metadata.kdfIterations);
+    const currentBackupKey = await deriveIdentityBackupKey(input.currentPassword, currentSalt, metadata.kdfIterations);
+    privateKeyBytes = await open(currentBackupKey, base64ToBytes(backup.blob), buildIdentityBackupAad(backup.alg, backup.fingerprint, backup.version));
+  } catch {
+    throw new ApiError("Current encryption password is incorrect", "INVALID_CREDENTIALS", 401);
+  }
+  const nextSalt = crypto.getRandomValues(new Uint8Array(16));
+  try {
+    newVaultAuthSecret = await deriveIdentityBackupAuthSecret(input.newPassword, nextSalt, DEFAULT_KDF_ITERATIONS);
+    const nextBackupKey = await deriveIdentityBackupKey(input.newPassword, nextSalt, DEFAULT_KDF_ITERATIONS);
+    const encrypted = await sealIdentityBackup(nextBackupKey, privateKeyBytes, backup.alg, backup.fingerprint, IDENTITY_BACKUP_VERSION);
+    await request("/auth/google/change-vault-password", z.object({ changed: z.literal(true) }), {
+      method: "POST",
+      headers: { authorization: `Bearer ${input.accessToken}` },
+      body: JSON.stringify({
+        oldAuthSecret: oldVaultAuthSecret,
+        newAuthSecret: newVaultAuthSecret,
+        newKdfSalt: base64Url(nextSalt),
+        newKdfIterations: DEFAULT_KDF_ITERATIONS,
+        newBackup: { alg: backup.alg, fingerprint: backup.fingerprint, blob: bytesToBase64(encrypted), version: IDENTITY_BACKUP_VERSION },
+      }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError("Could not re-encrypt the identity backup. The password was not changed.", "BACKUP_ENCRYPT_FAILED", 0);
+  } finally {
+    privateKeyBytes.fill(0);
+  }
 }
 
 export async function restoreGoogleVault(input: { accessToken: string; user: SessionUser; password: string }): Promise<void> {

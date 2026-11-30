@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NearbyManager } from "./NearbyManager";
+import { NearbyManager, classifyNearbyCandidateType, shouldRejectLargeRelayedRoomFile } from "./NearbyManager";
 import type { StoredIdentity } from "../identity/identityStore";
 
 describe("NearbyManager connection requests", () => {
@@ -25,5 +25,24 @@ describe("NearbyManager connection requests", () => {
     manager.connect(smaller);
     expect(sent).toHaveLength(2);
     manager.disable();
+  });
+});
+
+describe("Nearby ICE candidate classification", () => {
+  const stats = (remoteType: string, selected = true): RTCStatsReport => new Map<string, unknown>([
+    ["pair", { id: "pair", type: "candidate-pair", selected, localCandidateId: "local", remoteCandidateId: "remote" }],
+    ["local", { id: "local", type: "local-candidate", candidateType: "host" }],
+    ["remote", { id: "remote", type: "remote-candidate", candidateType: remoteType }],
+  ]) as unknown as RTCStatsReport;
+  it("reports relay if either selected candidate is relayed and direct for host/srflx", () => {
+    expect(classifyNearbyCandidateType(stats("relay"))).toBe("relay");
+    expect(classifyNearbyCandidateType(stats("srflx"))).toBe("direct");
+    expect(classifyNearbyCandidateType(stats("srflx", false))).toBeNull();
+  });
+  it("limits only files above 50 MB on relayed room connections", () => {
+    expect(shouldRejectLargeRelayedRoomFile(true, "relay", 51 * 1024 * 1024)).toBe(true);
+    expect(shouldRejectLargeRelayedRoomFile(true, "direct", 51 * 1024 * 1024)).toBe(false);
+    expect(shouldRejectLargeRelayedRoomFile(false, "relay", 51 * 1024 * 1024)).toBe(false);
+    expect(shouldRejectLargeRelayedRoomFile(true, "relay", 50 * 1024 * 1024)).toBe(false);
   });
 });

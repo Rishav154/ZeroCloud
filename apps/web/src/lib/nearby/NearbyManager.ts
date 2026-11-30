@@ -1,4 +1,4 @@
-import { base64ToBytes, bytesToBase64, compareBytes, deriveSessionKey, fileControlMessageSchema, fingerprintPublicKey, helloMessageSchema, nearbyControlEnvelopeSchema, nearbyControlPayloadSchema, nearbyTextPayloadSchema, open, openNearbyControl, NearbyReplayGuard, readyMessageSchema, readyPayloadSchema, seal, utf8, type FileControlMessage, type NearbyControlPayload, type NearbyPeer, type NearbySignalData } from "@zerocloud/shared";
+import { base64ToBytes, bytesToBase64, compareBytes, deriveSessionKey, fileControlMessageSchema, fingerprintPublicKey, helloMessageSchema, nearbyControlEnvelopeSchema, nearbyControlPayloadSchema, nearbyTextPayloadSchema, open, openNearbyControl, NearbyReplayGuard, readyMessageSchema, readyPayloadSchema, seal, utf8, NEARBY_RELAY_MAX_BYTES, type FileControlMessage, type NearbyControlPayload, type NearbyPeer, type NearbySignalData } from "@zerocloud/shared";
 import type { StoredIdentity } from "../identity/identityStore";
 import { localToRemoteAad, remoteToLocalAad, type PeerCryptoContext } from "../transfer/cryptoContext";
 import { FileSender } from "../transfer/FileSender";
@@ -12,9 +12,19 @@ import { deriveSafetyWords } from "./safetyWords";
 import { commitHello, verifyHelloCommit } from "./helloCommit";
 
 export type NearbyState = "discovered" | "connecting" | "handshaking" | "secure" | "incompatible" | "mismatch" | "failed";
-export type NearbySnapshot = NearbyPeer & { state: NearbyState; error: string | null; safetyWords?: readonly string[] };
-type RecordPeer = { peer: NearbyPeer; pc: RTCPeerConnection; channel: RTCDataChannel | null; secureChannel: SecureNearbyChannel | null; sender: FileSender | null; receiver: FileReceiver | null; receiveReplay: NearbyReplayGuard; state: NearbyState; context: PeerCryptoContext | null; localNonce: Uint8Array | null; sentHello: boolean; sentCommit: boolean; receivedHello: boolean; receivedReady: boolean; pendingReady: string | null; localHello: string | null; remoteCommit: string | null; receivedCommit: boolean; requestTimes: number[]; offerTimes: number[]; textTimes: number[]; pendingOfferIds: Set<number>; timeout: ReturnType<typeof setTimeout> | null };
-type Events = { peer: NearbySnapshot; unreachable: { peerId: string }; dropped: { peerId: string; count: number }; offer: { peerId: string; transferId: number; alias: string; fingerprint: string; metadata: { name: string; size: number; mime: string; sha256: string; chunkSize: number; totalChunks: number } }; transfer: TransferSnapshot; text: { peerId: string; alias: string; fingerprint: string; payload: Extract<NearbyControlPayload, { type: "nearby-text" }> }; invite: { peerId: string; payload: Extract<NearbyControlPayload, { type: "workspace-invite" }> }; inviteAck: { peerId: string; payload: Extract<NearbyControlPayload, { type: "invite-ack" }> } };
+export type NearbySnapshot = NearbyPeer & { state: NearbyState; error: string | null; candidateType: "relay" | "direct" | null; safetyWords?: readonly string[] };
+export function classifyNearbyCandidateType(stats: RTCStatsReport): "relay" | "direct" | null {
+  let pair: RTCIceCandidatePairStats | undefined;
+  stats.forEach((entry) => { if (entry.type === "candidate-pair" && (("selected" in entry && entry.selected === true) || ("nominated" in entry && entry.nominated === true && entry.state === "succeeded"))) pair = entry as RTCIceCandidatePairStats; });
+  if (!pair) return null;
+  for (const id of [pair.localCandidateId, pair.remoteCandidateId]) { const candidate = stats.get(id); if (candidate && "candidateType" in candidate && candidate.candidateType === "relay") return "relay"; }
+  return "direct";
+}
+export function shouldRejectLargeRelayedRoomFile(isRoomPeer: boolean, candidateType: "relay" | "direct" | null, size: number): boolean {
+  return isRoomPeer && candidateType === "relay" && size > NEARBY_RELAY_MAX_BYTES;
+}
+type RecordPeer = { peer: NearbyPeer; pc: RTCPeerConnection; channel: RTCDataChannel | null; secureChannel: SecureNearbyChannel | null; sender: FileSender | null; receiver: FileReceiver | null; receiveReplay: NearbyReplayGuard; state: NearbyState; candidateType: "relay" | "direct" | null; statsTimer: ReturnType<typeof setInterval>; context: PeerCryptoContext | null; localNonce: Uint8Array | null; sentHello: boolean; sentCommit: boolean; receivedHello: boolean; receivedReady: boolean; pendingReady: string | null; localHello: string | null; remoteCommit: string | null; receivedCommit: boolean; requestTimes: number[]; offerTimes: number[]; textTimes: number[]; pendingOfferIds: Set<number>; timeout: ReturnType<typeof setTimeout> | null };
+type Events = { peer: NearbySnapshot; unreachable: { peerId: string }; dropped: { peerId: string; count: number }; fileRejected: { peerId: string; reason: string }; offer: { peerId: string; transferId: number; alias: string; fingerprint: string; metadata: { name: string; size: number; mime: string; sha256: string; chunkSize: number; totalChunks: number } }; transfer: TransferSnapshot; text: { peerId: string; alias: string; fingerprint: string; payload: Extract<NearbyControlPayload, { type: "nearby-text" }> }; invite: { peerId: string; payload: Extract<NearbyControlPayload, { type: "workspace-invite" }> }; inviteAck: { peerId: string; payload: Extract<NearbyControlPayload, { type: "invite-ack" }> } };
 
 export class NearbyManager {
   readonly events = new TypedEventEmitter<Events>();
@@ -22,18 +32,23 @@ export class NearbyManager {
   private readonly active = new Map<string, RecordPeer>();
   private readonly blocked = new Set<string>();
   private readonly invitePayloads = new Map<string, Extract<NearbyControlPayload, { type: "workspace-invite" }>>();
+  private readonly roomPeerIds = new Set<string>();
+  private roomIceServers: RTCIceServer[] | null = null;
   private enabled = false;
   constructor(private readonly identity: StoredIdentity, private readonly send: (message: { type: "nearby-signal"; to: string; data: unknown }) => boolean, private readonly iceServers: RTCIceServer[] = []) {}
 
   enable(peers: NearbyPeer[]): void { this.enabled = true; this.updateDirectory(peers); }
   disable(): void { this.enabled = false; for (const record of this.active.values()) this.dispose(record); this.active.clear(); this.peers.clear(); }
-  updateDirectory(peers: NearbyPeer[]): void {
+  updateDirectory(peers: (NearbyPeer & { sources?: Array<"network" | "room"> })[]): void {
     const incoming = new Set(peers.map((peer) => peer.peerId));
     for (const [id, record] of this.active) if (!incoming.has(id)) { this.dispose(record); this.active.delete(id); }
     this.peers.clear();
-    for (const peer of peers) { this.peers.set(peer.peerId, peer); if (!this.active.has(peer.peerId)) this.emit(peer, "discovered", null); }
+    this.roomPeerIds.clear();
+    for (const peer of peers) { if (peer.sources?.includes("room")) this.roomPeerIds.add(peer.peerId); const { sources: _sources, ...directoryPeer } = peer; void _sources; this.peers.set(peer.peerId, directoryPeer); if (!this.active.has(peer.peerId)) this.emit(directoryPeer, "discovered", null); }
+    for (const [peerId, record] of this.active) { const servers = this.roomPeerIds.has(peerId) && this.roomIceServers ? this.roomIceServers : this.iceServers; try { record.pc.setConfiguration({ iceServers: servers }); } catch { /* closed peers ignore config changes */ } }
   }
-  remove(peerId: string): void { this.peers.delete(peerId); const record = this.active.get(peerId); if (record) { this.dispose(record); this.active.delete(peerId); } }
+  updateRoomIceServers(peerIds: string[], iceServers: RTCIceServer[]): void { this.roomIceServers = iceServers; this.roomPeerIds.clear(); for (const id of peerIds) this.roomPeerIds.add(id); for (const peerId of peerIds) { const record = this.active.get(peerId); if (record) try { record.pc.setConfiguration({ iceServers }); } catch { /* closed peers ignore config changes */ } } }
+  remove(peerId: string): void { this.peers.delete(peerId); const record = this.active.get(peerId); if (record) { record.sender?.cancelAll("Nearby peer left"); record.receiver?.cancelAll("Nearby peer left"); this.dispose(record); this.active.delete(peerId); } }
   block(fingerprint: string): void { this.blocked.add(fingerprint); for (const record of this.active.values()) if (record.peer.fingerprint === fingerprint) { for (const transferId of record.pendingOfferIds) record.receiver?.decline(transferId, "Blocked by this device"); record.pendingOfferIds.clear(); record.sender?.cancelAll("Blocked by this device"); } }
   setBlockedFingerprints(fingerprints: Iterable<string>): void { this.blocked.clear(); for (const fingerprint of fingerprints) this.blocked.add(fingerprint); }
   getBlockedFingerprints(): string[] { return [...this.blocked]; }
@@ -41,7 +56,7 @@ export class NearbyManager {
   acceptOffer(peerId: string, transferId: number): void { const record = this.active.get(peerId); if (!record) return; record.pendingOfferIds.delete(transferId); record.receiver?.accept(transferId); }
   declineOffer(peerId: string, transferId: number, block = false): void { const record = this.active.get(peerId); if (!record) return; record.pendingOfferIds.delete(transferId); record.receiver?.decline(transferId); if (block) this.block(record.peer.fingerprint); }
   cancelFile(peerId: string, transferId: number): void { const record = this.active.get(peerId); record?.sender?.cancel(transferId); record?.receiver?.cancel(transferId); }
-  sendFile(peerId: string, file: File): boolean { const record = this.active.get(peerId); if (this.blocked.has(record?.peer.fingerprint ?? "") || record?.state !== "secure" || !record.sender) return false; record.sender.enqueue(file, this.newTransferId()); return true; }
+  sendFile(peerId: string, file: File): boolean { const record = this.active.get(peerId); if (this.blocked.has(record?.peer.fingerprint ?? "") || record?.state !== "secure" || !record.sender) return false; if (shouldRejectLargeRelayedRoomFile(this.roomPeerIds.has(peerId), record.candidateType, file.size)) { this.events.emit("fileRejected", { peerId, reason: "This connection uses a relay, so files are limited to 50 MB. Try again from a direct connection or the same network." }); return false; } record.sender.enqueue(file, this.newTransferId()); return true; }
   sendControl(peerId: string, payload: NearbyControlPayload): boolean { const record = this.active.get(peerId); if (this.blocked.has(record?.peer.fingerprint ?? "") || record?.state !== "secure" || !record.secureChannel) return false; record.secureChannel.sendNearbyControl(payload); return true; }
   sendText(peerId: string, text: string): boolean { const record = this.active.get(peerId); if (!record || new TextEncoder().encode(text).byteLength > 4096) return false; record.textTimes = record.textTimes.filter((time) => Date.now() - time < 60_000); if (record.textTimes.length >= 10) return false; const parsed = nearbyTextPayloadSchema.safeParse({ type: "nearby-text", id: crypto.randomUUID(), text }); if (!parsed.success || !this.sendControl(peerId, parsed.data)) return false; record.textTimes.push(Date.now()); return true; }
   takeInvite(inviteId: string): Extract<NearbyControlPayload, { type: "workspace-invite" }> | null { const payload = this.invitePayloads.get(inviteId) ?? null; this.invitePayloads.delete(inviteId); return payload; }
@@ -86,8 +101,8 @@ export class NearbyManager {
   set localPeerId(value: string) { this.localId = value; }
   private localId = "";
   private createRecord(peer: NearbyPeer): RecordPeer {
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    const record: RecordPeer = { peer, pc, channel: null, secureChannel: null, sender: null, receiver: null, receiveReplay: new NearbyReplayGuard(), state: "connecting", context: null, localNonce: null, sentHello: false, sentCommit: false, receivedHello: false, receivedReady: false, pendingReady: null, localHello: null, remoteCommit: null, receivedCommit: false, requestTimes: [], offerTimes: [], textTimes: [], pendingOfferIds: new Set(), timeout: null };
+    const pc = new RTCPeerConnection({ iceServers: this.roomPeerIds.has(peer.peerId) && this.roomIceServers ? this.roomIceServers : this.iceServers });
+    const record: RecordPeer = { peer, pc, channel: null, secureChannel: null, sender: null, receiver: null, receiveReplay: new NearbyReplayGuard(), state: "connecting", candidateType: null, statsTimer: setInterval(() => { void this.refreshCandidateType(record); }, 2000), context: null, localNonce: null, sentHello: false, sentCommit: false, receivedHello: false, receivedReady: false, pendingReady: null, localHello: null, remoteCommit: null, receivedCommit: false, requestTimes: [], offerTimes: [], textTimes: [], pendingOfferIds: new Set(), timeout: null };
     this.active.set(peer.peerId, record); this.emit(peer, "connecting", null); this.armOfferTimeout(peer);
     pc.onicecandidate = (event) => { if (event.candidate) this.send({ type: "nearby-signal", to: peer.peerId, data: { kind: "ice", candidate: event.candidate.toJSON() } }); };
     pc.ondatachannel = (event) => { if (event.channel.label === "zc-nearby") this.attachChannel(record, event.channel); };
@@ -179,7 +194,7 @@ export class NearbyManager {
     const secureChannel = new SecureNearbyChannel(channel, context.sessionKey, context.localFingerprint, context.remoteFingerprint, () => this.events.emit("dropped", { peerId: record.peer.peerId, count: 1 }));
     record.secureChannel = secureChannel;
     record.sender = new FileSender(record.peer.peerId, secureChannel.asDataChannel(), context);
-    record.receiver = new FileReceiver(record.peer.peerId, secureChannel.asDataChannel(), context, () => "editor");
+    record.receiver = new FileReceiver(record.peer.peerId, secureChannel.asDataChannel(), context, () => "editor", (size) => shouldRejectLargeRelayedRoomFile(this.roomPeerIds.has(record.peer.peerId), record.candidateType, size) ? "Relayed room file limit is 50 MB" : null);
     record.sender.events.on("transfer", (transfer) => this.events.emit("transfer", transfer));
     record.receiver.events.on("transfer", (transfer) => {
       if (transfer.state !== "waiting") record.pendingOfferIds.delete(transfer.transferId);
@@ -224,6 +239,7 @@ export class NearbyManager {
     const control = toFileControl(payload);
     if (!control) return;
     if (control.type === "file-accept" || control.type === "file-reject" || control.type === "file-ack" || control.type === "file-cancel") record.sender?.handleControl(control);
+    if (control.type === "file-offer") await this.refreshCandidateType(record);
     if (control.type === "file-offer" || control.type === "file-complete" || control.type === "file-cancel") await record.receiver?.handleString(JSON.stringify(control));
   }
 
@@ -233,8 +249,17 @@ export class NearbyManager {
   }
   private armOfferTimeout(peer: NearbyPeer): void { const record = this.active.get(peer.peerId); if (!record) return; if (record.timeout) clearTimeout(record.timeout); record.timeout = setTimeout(() => { if (record.state === "connecting") { this.fail(record, "No longer reachable"); this.remove(peer.peerId); this.events.emit("unreachable", { peerId: peer.peerId }); } }, 10_000); }
   private fail(record: RecordPeer, error: string): void { if (record.state === "failed") return; if (record.timeout) clearTimeout(record.timeout); record.state = "failed"; this.emit(record.peer, "failed", error); record.channel?.close(); }
-  private dispose(record: RecordPeer): void { if (record.timeout) clearTimeout(record.timeout); record.sender?.dispose(); record.receiver?.dispose(); record.pc.onicecandidate = null; record.pc.ondatachannel = null; record.pc.close(); }
-  private emit(peer: NearbyPeer, state: NearbyState, error: string | null, safetyWords?: readonly string[]): void { this.events.emit("peer", { ...peer, state, error, ...(safetyWords ? { safetyWords } : {}) }); }
+  private dispose(record: RecordPeer): void { if (record.timeout) clearTimeout(record.timeout); clearInterval(record.statsTimer); record.sender?.dispose(); record.receiver?.dispose(); record.pc.onicecandidate = null; record.pc.ondatachannel = null; record.pc.close(); }
+  private emit(peer: NearbyPeer, state: NearbyState, error: string | null, safetyWords?: readonly string[]): void { this.events.emit("peer", { ...peer, state, error, candidateType: this.active.get(peer.peerId)?.candidateType ?? null, ...(safetyWords ? { safetyWords } : {}) }); }
+  private async refreshCandidateType(record: RecordPeer): Promise<void> {
+    if (record.pc.connectionState === "closed") return;
+    try {
+      const stats = await record.pc.getStats();
+      const next = classifyNearbyCandidateType(stats);
+      if (!next) return;
+      if (record.candidateType !== next) { record.candidateType = next; this.emit(record.peer, record.state, null); }
+    } catch { /* Candidate stats are diagnostic only. */ }
+  }
 }
 
 function toFileControl(payload: NearbyControlPayload): FileControlMessage | null {

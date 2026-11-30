@@ -52,3 +52,14 @@ Record deployment, UTC time, configured cap, number of opened sockets, refusal s
 3. Confirm both report the same six-character group ID and expected member count. Record the configured hop count and both readings.
 
 Origin checks deter casual browser abuse; they are not authentication and do not prevent scripted clients. The anonymous socket limits reduce resource abuse but cannot eliminate denial-of-service risk.
+
+## Nearby room codes (Checkpoint A)
+
+1. On one device, open Nearby, choose **Connect another device → Create a code**, and record only a temporary test code outside logs. Confirm the code contains six Crockford Base32 symbols and that its displayed expiry is two hours away.
+2. On a device using a different network, choose **Enter a code** and join. Confirm both sides list one peer card with the `ROOM` tag, reach the existing secure handshake, and display matching safety words after manual verification.
+3. Confirm a wrong code, locked room, and full room each show `That code doesn't match an open room`. After five failed joins from the same source IP, confirm the next attempt is rate limited for five minutes.
+4. Lock and unlock the room, check the existing-member join notification, leave as host and verify oldest-member host handover, then leave all members and verify the room code no longer works.
+5. Join from peers that share both the IP group and room. Confirm one card per peer and `sources: ["network", "room"]`; leaving either source leaves the card and connection available through the other source. Verify a last-source departure closes the connection and cancels active/pending transfers.
+6. Inspect logs for the known temporary test code and confirm it appears nowhere. Room membership exists only in process memory and is removed on disconnect, explicit leave, empty room, or two-hour expiry.
+
+Room checks use the anonymous WebSocket only. Verify ICE messages are sent only to room members. With provider mode, confirm credential refresh before expiry and exercise the per-IP and global issue caps in a disposable staging server. With static mode, verify anonymous rooms receive STUN only unless the explicit static-TURN flag is enabled. Authenticated workspace requests should return ICE servers while unauthenticated requests receive 401 and per-user excess requests receive 429. The signalling room does not add host approval or change transfer acceptance.

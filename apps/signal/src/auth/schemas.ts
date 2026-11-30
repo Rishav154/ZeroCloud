@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { displayNameSchema } from "@zerocloud/shared";
 
 export const identityAlgorithmSchema = z.enum(["X25519", "P-256"]);
 export const authSecretSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -14,7 +15,7 @@ export const registerBodySchema = z.object({
   email: z.string().trim().email().max(320),
   authSecret: authSecretSchema,
   kdfIterations: kdfIterationsSchema,
-  displayName: z.string().trim().min(1).max(80),
+  displayName: displayNameSchema,
   publicKey: z.string().min(1).max(256),
   keyAlg: identityAlgorithmSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -32,11 +33,19 @@ export const changePasswordBodySchema = z.object({
   newKdfIterations: kdfIterationsSchema,
   newBackup: identityBackupSchema,
 }).strict();
+export const changeGoogleVaultPasswordBodySchema = z.object({
+  oldAuthSecret: authSecretSchema,
+  newAuthSecret: authSecretSchema,
+  newKdfSalt: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+  newKdfIterations: kdfIterationsSchema,
+  newBackup: identityBackupSchema,
+}).strict();
 
 export const googleExchangeBodySchema = z.object({
   ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 }).strict();
 export const googleVaultBodySchema = z.object({
+  vaultAuthSecret: authSecretSchema,
   publicKey: z.string().min(1).max(256),
   keyAlg: identityAlgorithmSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),

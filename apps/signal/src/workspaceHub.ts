@@ -110,6 +110,16 @@ export class WorkspaceHub {
     this.broadcast(workspaceId, { type: "member-added", member });
   }
 
+  displayNameChanged(userId: string, displayName: string): void {
+    for (const [workspaceId, room] of this.rooms) {
+      for (const state of room.values()) {
+        if (state.userId !== userId || !state.peer) continue;
+        state.peer = { ...state.peer, displayName };
+        this.broadcast(workspaceId, { type: "peer-joined", peer: state.peer }, state);
+      }
+    }
+  }
+
   roleChanged(
     workspaceId: string,
     userId: string,
@@ -299,11 +309,11 @@ export class WorkspaceHub {
     const identity = result.rows[0];
     if (!identity) { this.removeNearby(state); return; }
     const peer: NearbyPeer = { peerId, alias, fingerprint: identity.fingerprint, keyAlg: identity.key_alg };
-    const peers = [...group.values()].filter((entry) => entry !== state).map((entry) => entry.nearby).filter((entry): entry is NearbyPeer => entry !== null);
+    const peers = [...group.values()].filter((entry) => entry !== state).map((entry) => entry.nearby).filter((entry): entry is NearbyPeer => entry !== null).map((entry) => ({ ...entry, sources: ["network" as const] }));
     state.nearby = peer; state.nearbyGroup = groupKey; group.set(peerId, state);
     this.send(state.socket, { type: "nearby-peers", peers });
     this.send(state.socket, { type: "nearby-group-info", groupId: groupKey.slice(0, 6) });
-    this.broadcastNearby(groupKey, { type: "nearby-peer-joined", peer }, state);
+    this.broadcastNearby(groupKey, { type: "nearby-peer-joined", peer, source: "network" }, state);
     logger.debug({ groupId: groupKey.slice(0, 6), event: "nearby-enabled" }, "nearby event");
   }
 
@@ -333,7 +343,7 @@ export class WorkspaceHub {
     if (!key || !peerId) return;
     const group = this.nearbyGroups.get(key);
     group?.delete(peerId);
-    if (group) { if (peer) this.broadcastNearby(key, { type: "nearby-peer-left", peerId: peer.peerId }); if (!group.size) this.nearbyGroups.delete(key); }
+    if (group) { if (peer) this.broadcastNearby(key, { type: "nearby-peer-left", peerId: peer.peerId, source: "network" }); if (!group.size) this.nearbyGroups.delete(key); }
     state.nearby = null; state.nearbyGroup = null; state.nearbyPeerId = null;
     this.releaseNearbyUserSlot(state);
     logger.debug({ groupId: key.slice(0, 6), event: "nearby-left" }, "nearby event");

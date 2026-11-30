@@ -67,4 +67,10 @@ describe("production environment validation", () => {
       GOOGLE_REDIRECT_URI: "http://signal.example.test/api/auth/google/callback",
     })).toThrow("GOOGLE_REDIRECT_URI");
   });
+
+  it("requires server-side provider credentials and complete static ICE settings", () => {
+    expect(() => parseEnvironment({ ...validProduction, ICE_MODE: "provider" })).toThrow("CLOUDFLARE_TURN_KEY_ID");
+    expect(() => parseEnvironment({ ...validProduction, ICE_MODE: "static" })).toThrow("TURN_URLS");
+    expect(parseEnvironment({ ...validProduction, ICE_MODE: "provider", CLOUDFLARE_TURN_KEY_ID: "key", CLOUDFLARE_TURN_API_TOKEN: "server-secret" }).ICE_MODE).toBe("provider");
+  });
 });

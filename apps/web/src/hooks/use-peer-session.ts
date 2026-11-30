@@ -13,6 +13,7 @@ import { PeerManager } from "../lib/webrtc/PeerManager";
 import {
   getOrCreateIdentity,
   loadVerifiedFingerprints,
+  subscribeVerifiedPeersChanged,
   resetIdentity as deleteIdentity,
   saveVerifiedFingerprint,
   type StoredIdentity,
@@ -24,6 +25,7 @@ import { WorkspaceSyncManager } from "../lib/sync/WorkspaceSyncManager";
 import type { SyncTransferOptions } from "../lib/transfer/types";
 import { loadWorkspace } from "../lib/workspaces/api";
 import { workspaceKeyring } from "../lib/workspaces/keyring";
+import { fetchWorkspaceIceServers } from "../lib/webrtc/iceServers";
 
 type ActiveSession = { workspaceId: string; peerId: string };
 type IdentityView = {
@@ -85,6 +87,7 @@ export function usePeerSession(
     () => false,
   );
   const managerUnsubscribeRef = useRef<Array<() => void>>([]);
+  const iceRefreshStopRef = useRef<(() => void) | null>(null);
   const identityRef = useRef<StoredIdentity | null>(null);
   const verifiedFingerprintsRef = useRef<Set<string>>(new Set());
   const identityPromiseRef = useRef<Promise<void> | null>(null);
@@ -97,6 +100,13 @@ export function usePeerSession(
   localRoleRef.current = localRole;
   const membersByUserId = usePeerStore((state) => state.members);
   const memberDirectoryRef = useRef<WorkspaceMemberDirectory[]>([]);
+  useEffect(() => subscribeVerifiedPeersChanged(() => {
+    void loadVerifiedFingerprints().then((fingerprints) => {
+      verifiedFingerprintsRef.current.clear();
+      for (const fingerprint of fingerprints) verifiedFingerprintsRef.current.add(fingerprint);
+      managerRef.current?.refreshVerificationState();
+    }).catch(() => undefined);
+  }), []);
   useEffect(() => {
     const current = Object.values(membersByUserId);
     if (current.length > 0) memberDirectoryRef.current = current;
@@ -146,6 +156,8 @@ export function usePeerSession(
     }
     syncManagerRef.current?.destroy();
     syncManagerRef.current = null;
+    iceRefreshStopRef.current?.();
+    iceRefreshStopRef.current = null;
     managerRef.current?.destroy();
     managerRef.current = null;
   }, []);
@@ -366,6 +378,21 @@ export function usePeerSession(
       },
     );
     managerRef.current = manager;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let refreshActive = true;
+    const refreshIce = async (): Promise<void> => {
+      if (!refreshActive || !accessToken) return;
+      try {
+        const ice = await fetchWorkspaceIceServers(accessToken);
+        if (!refreshActive) return;
+        manager.updateIceServers(ice.iceServers);
+        if (ice.ttlSeconds > 0) refreshTimer = setTimeout(() => { void refreshIce(); }, Math.max(30_000, (ice.ttlSeconds - 60) * 1000));
+      } catch {
+        if (refreshActive) refreshTimer = setTimeout(() => { void refreshIce(); }, 60_000);
+      }
+    };
+    iceRefreshStopRef.current = () => { refreshActive = false; if (refreshTimer) clearTimeout(refreshTimer); };
+    void refreshIce();
     const syncManager = new WorkspaceSyncManager(
       workspaceId,
       identityRef.current.fingerprint,

@@ -31,6 +31,9 @@ describe("web security headers", () => {
     expect(policy).toContain("stun://stun.example.test:3478");
     expect(policy).toContain("turn://relay.example.test:80");
     expect(policy).toContain("turns://relay.example.test:443");
+    const cloudflarePolicy = buildContentSecurityPolicy("nonce", { iceUrls: "turn:turn.cloudflare.com:3478,turn:turn.cloudflare.com:443,turn:turn.cloudflare.com:80,turns:turn.cloudflare.com:5349,turns:turn.cloudflare.com:443", production: true });
+    expect(cloudflarePolicy).toContain("turn://turn.cloudflare.com:3478");
+    expect(cloudflarePolicy).toContain("turn://turn.cloudflare.com:80");
     expect(policy).toContain("frame-ancestors 'none'");
   });
 });

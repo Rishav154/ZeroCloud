@@ -50,14 +50,26 @@ Use install command `cd ../.. && pnpm install --frozen-lockfile` and build comma
 | `NEXT_PUBLIC_SIGNAL_URL` | No | `wss://<render-service>.onrender.com/ws`; production build rejects any non-`wss:` URL |
 | `NEXT_PUBLIC_WEB_ORIGIN` | No | Public Vercel origin used to form invite links |
 | `NEXT_PUBLIC_STUN_URLS` | No | Comma-separated browser-visible STUN URLs |
-| `NEXT_PUBLIC_TURN_URL` | No | Optional comma-separated browser-visible TURN URLs |
-| `NEXT_PUBLIC_TURN_USERNAME` | No | Optional TURN username intended for browser use |
-| `NEXT_PUBLIC_TURN_CREDENTIAL` | No | Optional TURN credential intended for browser use |
+| `NEXT_PUBLIC_ICE_URLS` | No | ICE server URL hosts allowed by CSP; set hosts used by the signal service issuer |
+| `ICE_MODE` | No | `disabled`, `static`, or `provider`; defaults to STUN only |
+| `ICE_STUN_URLS` | No | Signal service STUN URLs |
 | `NEXT_PUBLIC_FORCE_RELAY` | No | Optional development/debug flag, normally `false` |
 | `NEXT_PUBLIC_FORCE_P256` | No | Optional compatibility/debug flag, normally `false` |
 | `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | No | `true` to render the Google button; contains no credential |
 
-`NEXT_PUBLIC_*` values are shipped to browsers. Never put database URLs, JWT secrets, or provider API secrets in them. TURN usernames and credentials must be intended for browser use and safe to disclose to clients.
+`NEXT_PUBLIC_*` values are shipped to browsers. Never put database URLs, JWT secrets, static TURN credentials, or provider API secrets in them. A previously configured TURN credential was public in the browser bundle; rotate it in the provider dashboard before deploying this version. Static TURN settings and provider API credentials belong only in the signal service environment.
+
+Configure these on the signal service, never in the web deployment:
+
+| Signal service variable | Purpose |
+| --- | --- |
+| `ICE_MODE` | `disabled`, `static`, or `provider`; defaults to STUN only |
+| `ICE_STUN_URLS` | STUN URLs returned by the signal API |
+| `CLOUDFLARE_TURN_KEY_ID` | Cloudflare Realtime TURN key ID for provider mode |
+| `CLOUDFLARE_TURN_API_TOKEN` | Server-side API token for short-lived credentials |
+| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Private static ICE settings when using static mode |
+| `NEARBY_ALLOW_STATIC_TURN` | Enables static TURN for anonymous rooms; defaults to false |
+| `NEARBY_TURN_DAILY_ISSUES` | Anonymous TURN issuance cap per server per UTC day; defaults to 500 |
 
 ## Google OAuth setup
 

@@ -57,6 +57,7 @@ export class FileReceiver {
     private readonly channel: RTCDataChannel,
     private readonly cryptoContext: PeerCryptoContext,
     private readonly getSenderRole: () => WorkspaceRole | null = () => null,
+    private readonly rejectOffer?: (size: number) => string | null,
   ) {}
 
   expectSyncPull(expectation: SyncPullExpectation): void {
@@ -175,6 +176,10 @@ export class FileReceiver {
     this.incoming.delete(transferId);
   }
 
+  cancelAll(reason: string): void {
+    for (const transferId of this.incoming.keys()) this.cancel(transferId, reason);
+  }
+
   dispose(reason = "Peer disconnected"): void {
     this.disposed = true;
     for (const item of this.incoming.values()) {
@@ -273,6 +278,8 @@ export class FileReceiver {
       const parsed = fileOfferPayloadSchema.safeParse(parsedJson);
       if (!parsed.success) throw new Error("Invalid encrypted file metadata");
       const metadata = parsed.data;
+      const policyRejection = this.rejectOffer?.(metadata.size);
+      if (policyRejection) return this.rejectMetadata(transferId, policyRejection, metadata);
       const senderRole = this.getSenderRole();
       if (senderRole === null) {
         this.rejectMetadata(transferId, "unknown workspace role", metadata);

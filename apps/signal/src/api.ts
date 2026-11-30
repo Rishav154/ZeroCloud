@@ -12,7 +12,7 @@ import { z } from "zod";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { requireSession, createSessionToken } from "./auth/session.js";
 import type { WorkspaceHub } from "./workspaceHub.js";
-import { changePasswordBodySchema, googleExchangeBodySchema, googleVaultBodySchema, loginBodySchema, preloginBodySchema, registerBodySchema } from "./auth/schemas.js";
+import { changeGoogleVaultPasswordBodySchema, changePasswordBodySchema, googleExchangeBodySchema, googleVaultBodySchema, loginBodySchema, preloginBodySchema, registerBodySchema } from "./auth/schemas.js";
 import {
   clearGoogleFlowCookie,
   createGoogleFlow,
@@ -35,8 +35,9 @@ import {
   updateMemberRoleBodySchema,
   workspaceIdSchema,
 } from "./workspaces/schemas.js";
-import type { WorkspaceMemberDirectory } from "@zerocloud/shared";
+import { updateDisplayNameSchema, type WorkspaceMemberDirectory } from "@zerocloud/shared";
 import { logger } from "./logging.js";
+import { issueIceServers, type IceConfig } from "./iceServers.js";
 
 const dummyAuthHash = argon2.hash("zerocloud-invalid-login-dummy-secret", { type: argon2.argon2id });
 
@@ -49,7 +50,8 @@ export type ApiConfig = {
   WEB_ORIGIN?: string | undefined;
   GOOGLE_JWKS?: JWTVerifyGetKey | undefined;
   GOOGLE_FETCH?: typeof fetch | undefined;
-};
+  ICE_FETCH?: typeof fetch | undefined;
+} & Partial<IceConfig>;
 
 function errorResponse(
   response: Response,
@@ -175,6 +177,20 @@ export function createApiRouter(
     handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many Google sign-in attempts"),
   });
   const backupIpLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+  const passwordChangeIpLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many password change attempts. Try again later."),
+  });
+  const profileUpdateIpLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_request, response) => errorResponse(response, 429, "RATE_LIMITED", "Too many profile updates. Try again later."),
+  });
   const userWindows = new Map<string, { start: number; count: number }>();
   function perUserLimit(limit: number, windowMs: number, message: string) {
     return (request: Request, response: Response, next: NextFunction): void => {
@@ -767,6 +783,24 @@ export function createApiRouter(
     next();
   });
 
+  router.get("/ice-servers", perUserLimit(30, 60_000, "Too many ICE credential requests"), async (_request, response) => {
+    try {
+      const iceConfig: IceConfig = {
+        ICE_MODE: config.ICE_MODE ?? "disabled",
+        ICE_STUN_URLS: config.ICE_STUN_URLS ?? "stun:stun.l.google.com:19302",
+        TURN_URLS: config.TURN_URLS ?? "",
+        ...(config.CLOUDFLARE_TURN_KEY_ID ? { CLOUDFLARE_TURN_KEY_ID: config.CLOUDFLARE_TURN_KEY_ID } : {}),
+        ...(config.CLOUDFLARE_TURN_API_TOKEN ? { CLOUDFLARE_TURN_API_TOKEN: config.CLOUDFLARE_TURN_API_TOKEN } : {}),
+        ...(config.TURN_USERNAME ? { TURN_USERNAME: config.TURN_USERNAME } : {}),
+        ...(config.TURN_CREDENTIAL ? { TURN_CREDENTIAL: config.TURN_CREDENTIAL } : {}),
+      };
+      const result = await issueIceServers(iceConfig, config.ICE_FETCH ?? fetch, 900);
+      response.json({ iceServers: result.iceServers, ttlSeconds: result.ttlSeconds });
+    } catch {
+      errorResponse(response, 503, "ICE_UNAVAILABLE", "ICE servers are temporarily unavailable");
+    }
+  });
+
   router.post("/auth/google/vault", perUserLimit(5, 60 * 60_000, "Too many vault setup attempts"), async (request, response) => {
     const body = validatedBody(googleVaultBodySchema, request, response);
     if (!body) return;
@@ -782,6 +816,7 @@ export function createApiRouter(
       return;
     }
     const userId = authenticatedUserId(response);
+    const vaultPasswordHash = await argon2.hash(body.vaultAuthSecret, { type: argon2.argon2id });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -795,8 +830,8 @@ export function createApiRouter(
         return;
       }
       await client.query(
-        "UPDATE users SET public_key = $2, key_alg = $3, fingerprint = $4, kdf_salt = $5, kdf_iterations = $6 WHERE id = $1",
-        [userId, publicKey, body.keyAlg, fingerprint, salt, body.kdfIterations],
+        "UPDATE users SET public_key = $2, key_alg = $3, fingerprint = $4, kdf_salt = $5, kdf_iterations = $6, vault_password_hash = $7 WHERE id = $1",
+        [userId, publicKey, body.keyAlg, fingerprint, salt, body.kdfIterations, vaultPasswordHash],
       );
       await client.query(
         "INSERT INTO identity_backups (user_id, alg, fingerprint, blob, version) VALUES ($1, $2, $3, $4, $5)",
@@ -819,6 +854,53 @@ export function createApiRouter(
     } finally {
       client.release();
     }
+  });
+
+  router.post("/auth/google/change-vault-password", passwordChangeIpLimiter, perUserLimit(5, 60 * 60_000, "Too many encryption password change attempts. Try again later."), async (request, response) => {
+    const body = validatedBody(changeGoogleVaultPasswordBodySchema, request, response);
+    if (!body) return;
+    const userId = authenticatedUserId(response);
+    const salt = Buffer.from(body.newKdfSalt, "base64url");
+    const blob = Buffer.from(body.newBackup.blob, "base64");
+    if (salt.length !== 16 || salt.toString("base64url") !== body.newKdfSalt || blob.toString("base64") !== body.newBackup.blob || blob.length > 2048) {
+      errorResponse(response, 400, "INVALID_VAULT", "Encryption vault data is invalid");
+      return;
+    }
+    const currentResult = await pool.query<{
+      auth_provider: string; vault_password_hash: string | null; fingerprint: string | null; key_alg: "X25519" | "P-256" | null;
+    }>("SELECT auth_provider, vault_password_hash, fingerprint, key_alg FROM users WHERE id = $1", [userId]);
+    const current = currentResult.rows[0];
+    if (!current || current.auth_provider !== "google" || !current.fingerprint || !current.key_alg || body.newBackup.fingerprint !== current.fingerprint || body.newBackup.alg !== current.key_alg) {
+      errorResponse(response, 409, "VAULT_REQUIRED", "A Google encryption vault is required to change its password");
+      return;
+    }
+    // Older Google vaults predate the stored verifier. Their first change is gated by
+    // client-side authenticated decryption; this request enrolls a server verifier.
+    if (current.vault_password_hash && !(await argon2.verify(current.vault_password_hash, body.oldAuthSecret))) {
+      errorResponse(response, 401, "INVALID_CREDENTIALS", "Current encryption password is incorrect");
+      return;
+    }
+    const nextPasswordHash = await argon2.hash(body.newAuthSecret, { type: argon2.argon2id });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "UPDATE users SET vault_password_hash = $2, kdf_salt = $3, kdf_iterations = $4 WHERE id = $1",
+        [userId, nextPasswordHash, salt, body.newKdfIterations],
+      );
+      const backupUpdated = await client.query(
+        "UPDATE identity_backups SET alg = $2, fingerprint = $3, blob = $4, version = $5, updated_at = now() WHERE user_id = $1",
+        [userId, body.newBackup.alg, body.newBackup.fingerprint, body.newBackup.blob, body.newBackup.version],
+      );
+      if (backupUpdated.rowCount !== 1) throw new Error("Identity backup row is missing");
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    response.json({ changed: true });
   });
 
   const requireVault = async (_request: Request, response: Response, next: NextFunction): Promise<void> => {
@@ -844,7 +926,7 @@ export function createApiRouter(
     response.json(backup);
   });
 
-  router.post("/auth/change-password", perUserLimit(5, 60 * 60_000, "Too many password change attempts"), async (request, response) => {
+  router.post("/auth/change-password", passwordChangeIpLimiter, perUserLimit(5, 60 * 60_000, "Too many password change attempts. Try again later."), async (request, response) => {
     const body = validatedBody(changePasswordBodySchema, request, response);
     if (!body) return;
     const userId = authenticatedUserId(response);
@@ -899,8 +981,9 @@ export function createApiRouter(
       kdf_salt: Buffer | null;
       kdf_iterations: number;
       public_key: Buffer | null;
+      created_at: Date;
     }>(
-      "SELECT id, email, display_name, auth_provider, fingerprint, key_alg, kdf_salt, kdf_iterations, public_key FROM users WHERE id = $1",
+      "SELECT id, email, display_name, auth_provider, fingerprint, key_alg, kdf_salt, kdf_iterations, public_key, created_at FROM users WHERE id = $1",
       [authenticatedUserId(response)],
     );
     const user = result.rows[0];
@@ -925,8 +1008,30 @@ export function createApiRouter(
         authProvider: user.auth_provider,
         fingerprint: user.fingerprint,
         keyAlg: user.key_alg,
+        createdAt: user.created_at.toISOString(),
       },
     });
+  });
+
+  router.patch("/me", profileUpdateIpLimiter, perUserLimit(10, 60 * 60_000, "Too many profile updates. Try again later."), async (request, response) => {
+    const body = validatedBody(updateDisplayNameSchema, request, response);
+    if (!body) return;
+    const result = await pool.query<{
+      id: string; email: string; display_name: string; auth_provider: "password" | "google";
+      fingerprint: string | null; key_alg: "X25519" | "P-256" | null; created_at: Date;
+    }>(
+      `UPDATE users SET display_name = $2 WHERE id = $1
+       RETURNING id, email, display_name, auth_provider, fingerprint, key_alg, created_at`,
+      [authenticatedUserId(response), body.displayName],
+    );
+    const updated = result.rows[0];
+    if (!updated) { errorResponse(response, 401, "UNAUTHORIZED", "Invalid or expired session"); return; }
+    workspaceHub?.displayNameChanged(updated.id, updated.display_name);
+    response.json({ user: {
+      id: updated.id, email: updated.email, displayName: updated.display_name,
+      authProvider: updated.auth_provider, fingerprint: updated.fingerprint,
+      keyAlg: updated.key_alg, createdAt: updated.created_at.toISOString(),
+    } });
   });
 
   router.post("/workspaces", async (request, response) => {

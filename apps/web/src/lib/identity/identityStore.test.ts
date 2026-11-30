@@ -9,6 +9,9 @@ import {
   loadIdentityByFingerprint,
   resetIdentity,
   saveIdentity,
+  saveVerifiedFingerprint,
+  loadVerifiedFingerprints,
+  removeVerifiedFingerprint,
   setActiveIdentity,
 } from "./identityStore";
 
@@ -93,5 +96,16 @@ describe("multiple browser identities", () => {
     await resetIdentity(second.fingerprint);
     expect(await loadIdentityByFingerprint(second.fingerprint)).toBeNull();
     expect(await loadIdentityByFingerprint(first.fingerprint)).not.toBeNull();
+  });
+});
+
+describe("verified peers", () => {
+  it("stores and removes a fingerprint without disturbing other verifications", async () => {
+    const first = "a".repeat(64);
+    const second = "b".repeat(64);
+    await saveVerifiedFingerprint(first);
+    await saveVerifiedFingerprint(second);
+    await removeVerifiedFingerprint(first);
+    expect(await loadVerifiedFingerprints()).toEqual(new Set([second]));
   });
 });

@@ -1,3 +1,5 @@
+//TO WHOEVER IS READING THIS: I MADE THIS FILE FOR MY OWN CONVEINIENCE AND IS NOT NECESSARY FOR THE PROJECTS
+
 To start the dev server for fresh installation:
 
 cp .env.example .env

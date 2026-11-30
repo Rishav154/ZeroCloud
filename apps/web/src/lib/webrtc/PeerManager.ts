@@ -173,19 +173,6 @@ function configuredIceServers(): RTCIceServer[] {
     .map((url) => url.trim())
     .filter(Boolean);
   const servers: RTCIceServer[] = stunUrls.map((urls) => ({ urls }));
-  const turnUrls = (process.env.NEXT_PUBLIC_TURN_URL ?? "")
-    .split(",")
-    .map((url) => url.trim())
-    .filter(Boolean);
-  if (turnUrls.length > 0) {
-    const username = process.env.NEXT_PUBLIC_TURN_USERNAME;
-    const credential = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
-    servers.push({
-      urls: turnUrls,
-      ...(username ? { username } : {}),
-      ...(credential ? { credential } : {}),
-    });
-  }
   return servers;
 }
 
@@ -195,7 +182,7 @@ export class PeerManager {
   private readonly senders = new Map<string, FileSender>();
   private readonly receivers = new Map<string, FileReceiver>();
   private readonly nextTransferIds = new Map<string, number>();
-  private readonly iceServers = configuredIceServers();
+  private iceServers = configuredIceServers();
 
   constructor(
     private readonly localPeerId: string,
@@ -208,6 +195,13 @@ export class PeerManager {
 
   get peerIds(): string[] {
     return Array.from(this.peers.keys());
+  }
+
+  updateIceServers(iceServers: RTCIceServer[]): void {
+    this.iceServers = iceServers;
+    for (const peer of this.peers.values()) {
+      try { peer.connection.setConfiguration({ iceServers }); } catch { /* browser may reject an update for a closed peer */ }
+    }
   }
 
   addPeer(entry: PeerDirectoryEntry): void {
@@ -553,6 +547,10 @@ export class PeerManager {
 
   setFingerprintVerified(fingerprint: string): void {
     this.verifiedFingerprints.add(fingerprint);
+    for (const [peerId, peer] of this.peers) this.updateState(peerId, peer);
+  }
+
+  refreshVerificationState(): void {
     for (const [peerId, peer] of this.peers) this.updateState(peerId, peer);
   }
 

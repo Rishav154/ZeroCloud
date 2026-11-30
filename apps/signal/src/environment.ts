@@ -24,6 +24,15 @@ export const environmentSchema = z.object({
   NEARBY_ENABLES_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(6),
   NEARBY_SIGNALS_PER_MINUTE: z.coerce.number().int().min(1).max(10000).default(120),
   NEARBY_ENABLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(15_000),
+  ICE_MODE: z.enum(["provider", "static", "disabled"]).default("disabled"),
+  ICE_STUN_URLS: z.string().default("stun:stun.l.google.com:19302"),
+  CLOUDFLARE_TURN_KEY_ID: z.string().min(1).optional(),
+  CLOUDFLARE_TURN_API_TOKEN: z.string().min(1).optional(),
+  TURN_URLS: z.string().default(""),
+  TURN_USERNAME: z.string().optional(),
+  TURN_CREDENTIAL: z.string().optional(),
+  NEARBY_ALLOW_STATIC_TURN: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  NEARBY_TURN_DAILY_ISSUES: z.coerce.number().int().min(1).max(100_000).default(500),
   BUILD_SHA: z.string().default("local"),
   BUILD_TIME: z.string().default("unknown"),
   TEST_DATABASE_URL: url.optional(),
@@ -32,6 +41,12 @@ export const environmentSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
   GOOGLE_REDIRECT_URI: url.optional(),
 }).superRefine((value, context) => {
+  if (value.ICE_MODE === "provider" && (!value.CLOUDFLARE_TURN_KEY_ID || !value.CLOUDFLARE_TURN_API_TOKEN)) {
+    context.addIssue({ code: "custom", path: ["CLOUDFLARE_TURN_KEY_ID"], message: "both Cloudflare TURN key settings are required when ICE_MODE=provider" });
+  }
+  if (value.ICE_MODE === "static" && (!value.TURN_URLS.split(",").some((url) => /^turns?:/.test(url.trim())) || !value.TURN_USERNAME || !value.TURN_CREDENTIAL)) {
+    context.addIssue({ code: "custom", path: ["TURN_URLS"], message: "static TURN URLs, username, and credential are required when ICE_MODE=static" });
+  }
   if (value.GOOGLE_AUTH_ENABLED) {
     for (const key of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"] as const) {
       if (!value[key]) context.addIssue({ code: "custom", path: [key], message: "is required when GOOGLE_AUTH_ENABLED=true" });

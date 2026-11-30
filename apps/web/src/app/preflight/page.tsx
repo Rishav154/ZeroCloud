@@ -9,6 +9,7 @@ import { loadExistingIdentity } from "../../lib/identity/identityStore";
 import { useAuthStore } from "../../lib/auth/session";
 import { publicConfig } from "../../lib/config";
 import { useNearbyStore } from "../../lib/nearby/nearby-store";
+import { fetchWorkspaceIceServers } from "../../lib/webrtc/iceServers";
 import { classifyRequestFailure, MAX_CHECK_ATTEMPTS, statusClass, statusLabel } from "./checks";
 
 type CheckStatus = "checking" | "green" | "red" | "amber";
@@ -319,13 +320,9 @@ function pingWebSocket(): Promise<number> {
 async function testIce(): Promise<{ status: CheckStatus; detail: string }> {
   const iceServers: RTCIceServer[] = publicConfig.NEXT_PUBLIC_STUN_URLS
     .split(",").map((urls) => urls.trim()).filter(Boolean).map((urls) => ({ urls }));
-  const turnUrls = publicConfig.NEXT_PUBLIC_TURN_URL.split(",").map((url) => url.trim()).filter(Boolean);
-  if (turnUrls.length > 0) {
-    iceServers.push({
-      urls: turnUrls,
-      ...(publicConfig.NEXT_PUBLIC_TURN_USERNAME ? { username: publicConfig.NEXT_PUBLIC_TURN_USERNAME } : {}),
-      ...(publicConfig.NEXT_PUBLIC_TURN_CREDENTIAL ? { credential: publicConfig.NEXT_PUBLIC_TURN_CREDENTIAL } : {}),
-    });
+  const accessToken = useAuthStore.getState().accessToken;
+  if (accessToken) {
+    try { iceServers.push(...(await fetchWorkspaceIceServers(accessToken)).iceServers); } catch { /* STUN gathering can still report connectivity */ }
   }
   const connection = new RTCPeerConnection({
     iceServers,

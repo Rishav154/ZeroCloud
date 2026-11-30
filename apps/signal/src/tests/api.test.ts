@@ -326,6 +326,7 @@ describe("Google OAuth authorization code flow", () => {
     const backupKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const identity = await createRecoverableIdentity(backupKey, true);
     const body = {
+      vaultAuthSecret: Buffer.alloc(32, 9).toString("base64url").slice(0, 43),
       publicKey: Buffer.from(identity.publicKeyRaw).toString("base64"),
       keyAlg: identity.algorithm,
       fingerprint: identity.fingerprint,
@@ -338,8 +339,9 @@ describe("Google OAuth authorization code flow", () => {
     expect(setup.status).toBe(201);
     expect(setup.body).toMatchObject({ vault: true, user: { authProvider: "google", fingerprint: identity.fingerprint, keyAlg: identity.algorithm } });
     expect(setup.body.kdfSalt).toBe(body.kdfSalt);
-    expect((await pool.query("SELECT fingerprint, kdf_salt, password_hash FROM users WHERE id = $1", [exchange.body.user.id])).rows[0])
-      .toMatchObject({ fingerprint: identity.fingerprint, password_hash: null });
+    const userRow = (await pool.query("SELECT fingerprint, kdf_salt, password_hash, vault_password_hash FROM users WHERE id = $1", [exchange.body.user.id])).rows[0];
+    expect(userRow).toMatchObject({ fingerprint: identity.fingerprint, password_hash: null });
+    expect(userRow.vault_password_hash).toEqual(expect.any(String));
     const stored = await pool.query("SELECT alg, fingerprint, blob, version FROM identity_backups WHERE user_id = $1", [exchange.body.user.id]);
     expect(stored.rows).toEqual([body.backup]);
     expect((await oauth.client.get("/api/me").set("authorization", `Bearer ${exchange.body.accessToken}`)).body)
@@ -355,7 +357,7 @@ describe("Google OAuth authorization code flow", () => {
     const backupKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const identity = await createRecoverableIdentity(backupKey, true);
     await pool.query("INSERT INTO identity_backups (user_id, alg, fingerprint, blob, version) VALUES ($1, $2, $3, $4, 1)", [exchange.body.user.id, identity.algorithm, identity.fingerprint, identity.backup.blob]);
-    const body = { publicKey: Buffer.from(identity.publicKeyRaw).toString("base64"), keyAlg: identity.algorithm, fingerprint: identity.fingerprint, kdfSalt: Buffer.alloc(16, 8).toString("base64url"), kdfIterations: 100_000, backup: identity.backup };
+    const body = { vaultAuthSecret: Buffer.alloc(32, 8).toString("base64url").slice(0, 43), publicKey: Buffer.from(identity.publicKeyRaw).toString("base64"), keyAlg: identity.algorithm, fingerprint: identity.fingerprint, kdfSalt: Buffer.alloc(16, 8).toString("base64url"), kdfIterations: 100_000, backup: identity.backup };
     const setup = await oauth.client.post("/api/auth/google/vault").set("authorization", `Bearer ${exchange.body.accessToken}`).send(body);
     expect(setup.status).toBe(500);
     expect((await pool.query("SELECT fingerprint, kdf_salt FROM users WHERE id = $1", [exchange.body.user.id])).rows[0]).toMatchObject({ fingerprint: null, kdf_salt: null });
@@ -684,6 +686,9 @@ describe("account API", () => {
       newBackup: { ...identity.backup, blob: Buffer.alloc(64, 1).toString("base64") },
     });
     expect(changed.status).toBe(200);
+    expect(changed.body).not.toHaveProperty("passwordHash");
+    expect(changed.body).not.toHaveProperty("password_hash");
+    expect(changed.body).not.toHaveProperty("newAuthSecret");
     expect((await client.get("/api/me").set("authorization", `Bearer ${token}`)).status).toBe(401);
     const newToken = changed.body.accessToken as string;
     expect((await client.get("/api/me").set("authorization", `Bearer ${newToken}`)).status).toBe(200);
@@ -713,6 +718,26 @@ describe("account API", () => {
       .get("/api/me")
       .set("authorization", `Bearer ${expiredToken}`);
     expect(expired.status).toBe(401);
+  });
+
+  it("updates a display name and returns only safe account fields", async () => {
+    const client = apiClient();
+    const email = "profile-update@example.com";
+    const identity = await identityPair(email);
+    const created = await register(client, email, identity);
+    const token = created.body.accessToken as string;
+    const unauthorized = await client.patch("/api/me").send({ displayName: "New Name" });
+    expect(unauthorized.status).toBe(401);
+    expect((await client.patch("/api/me").set("authorization", `Bearer ${token}`).send({ displayName: "   " })).status).toBe(400);
+    expect((await client.patch("/api/me").set("authorization", `Bearer ${token}`).send({ displayName: "Name\nAdmin" })).status).toBe(400);
+    const changed = await client.patch("/api/me").set("authorization", `Bearer ${token}`).send({ displayName: "  Updated Name  " });
+    expect(changed.status).toBe(200);
+    expect(changed.body.user.displayName).toBe("Updated Name");
+    expect(changed.body.user.createdAt).toEqual(expect.any(String));
+    expect(JSON.stringify(changed.body)).not.toMatch(/password_hash|passwordHash|authSecret|privateKey/i);
+    const current = await client.get("/api/me").set("authorization", `Bearer ${token}`);
+    expect(current.body.user.displayName).toBe("Updated Name");
+    expect(JSON.stringify(current.body)).not.toMatch(/password_hash|passwordHash|authSecret|privateKey/i);
   });
 
   it("rate limits authentication attempts per client IP", async () => {

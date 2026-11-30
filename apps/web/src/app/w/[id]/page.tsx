@@ -28,7 +28,7 @@ import {
   type WorkspaceView,
 } from "../../../lib/workspaces/api";
 import { workspaceKeyring } from "../../../lib/workspaces/keyring";
-import { confirmWorkspaceMemberKeyPinUpdate, saveVerifiedFingerprint } from "../../../lib/identity/identityStore";
+import { confirmWorkspaceMemberKeyPinUpdate, loadVerifiedFingerprints, saveVerifiedFingerprint, subscribeVerifiedPeersChanged } from "../../../lib/identity/identityStore";
 
 type RemovalReview = {
   memberName: string;
@@ -123,6 +123,15 @@ function WorkspaceDetail() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => subscribeVerifiedPeersChanged(() => {
+    void loadVerifiedFingerprints().then((fingerprints) => {
+      setWorkspace((current) => current ? {
+        ...current,
+        members: current.members.map((member) => ({ ...member, verified: fingerprints.has(member.fingerprint) })),
+      } : current);
+    }).catch(() => undefined);
+  }), []);
 
   useEffect(() => {
     const onUpdated = (event: Event): void => {

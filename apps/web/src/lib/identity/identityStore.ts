@@ -19,6 +19,7 @@ type ActiveIdentityRecord = { id: "active-identity"; fingerprint: string };
 const DATABASE_NAME = "zerocloud-identity";
 const STORE_NAME = "records";
 const PINS_STORE_NAME = "workspace-member-pins";
+const VERIFIED_CHANGE_EVENT = "zerocloud:verified-peers-changed";
 let databasePromise: Promise<IDBDatabase> | null = null;
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -231,6 +232,43 @@ export async function saveVerifiedFingerprint(
     transaction.onerror = () => reject(transaction.error ?? new Error("Could not save verified fingerprint"));
     transaction.onabort = () => reject(transaction.error ?? new Error("Saving verified fingerprint was aborted"));
   });
+  notifyVerifiedPeersChanged();
+}
+
+export async function removeVerifiedFingerprint(fingerprint: string): Promise<void> {
+  const database = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, "readwrite");
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get("verified");
+    request.onsuccess = () => {
+      const existing = request.result as { fingerprints?: string[] } | undefined;
+      store.put({ id: "verified", fingerprints: (existing?.fingerprints ?? []).filter((item) => item !== fingerprint) });
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not read verified fingerprints"));
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error("Could not remove verified fingerprint"));
+    transaction.onabort = () => reject(transaction.error ?? new Error("Removing verified fingerprint was aborted"));
+  });
+  notifyVerifiedPeersChanged();
+}
+
+export function subscribeVerifiedPeersChanged(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(VERIFIED_CHANGE_EVENT, callback);
+  const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(VERIFIED_CHANGE_EVENT);
+  if (channel) channel.onmessage = callback;
+  return () => { window.removeEventListener(VERIFIED_CHANGE_EVENT, callback); channel?.close(); };
+}
+
+function notifyVerifiedPeersChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(VERIFIED_CHANGE_EVENT));
+  if (typeof BroadcastChannel !== "undefined") {
+    const channel = new BroadcastChannel(VERIFIED_CHANGE_EVENT);
+    channel.postMessage("changed");
+    channel.close();
+  }
 }
 
 export async function resetIdentity(fingerprint?: string): Promise<void> {

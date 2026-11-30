@@ -218,7 +218,7 @@ Chat remains protected by WebRTC DTLS and the authenticated transport session on
 
 ## Workspace peer and file-transfer testing
 
-Open a workspace in two authenticated browser profiles, create an invite from the owner profile, and open the link in the second profile. The invite secret appears only after `#`, and the page strips it from the address bar after reading it. Join the workspace from each tab and test chat and direct file transfer. The invitation is single use and expires on its selected schedule; pending invites may be revoked. `NEXT_PUBLIC_STUN_URLS` configures comma-separated public STUN URLs; optional `NEXT_PUBLIC_TURN_URL`, `NEXT_PUBLIC_TURN_USERNAME`, and `NEXT_PUBLIC_TURN_CREDENTIAL` values configure TURN directly in the browser. Any TURN credentials placed in `NEXT_PUBLIC_*` settings are shipped to clients, so use credentials intended for browser use.
+Open a workspace in two authenticated browser profiles, create an invite from the owner profile, and open the link in the second profile. The invite secret appears only after `#`, and the page strips it from the address bar after reading it. Join the workspace from each tab and test chat and direct file transfer. The invitation is single use and expires on its selected schedule; pending invites may be revoked. `NEXT_PUBLIC_STUN_URLS` configures public STUN discovery. TURN credentials are issued by the signal service through the authenticated `/api/ice-servers` endpoint and are never embedded in the browser bundle. The previous TURN credential was public in the web bundle; rotate it in the TURN provider dashboard before deploying this version.
 
 `NEXT_PUBLIC_FORCE_P256=true` forces a P-256 identity. `NEXT_PUBLIC_DEBUG_WIRE=true` adds ciphertext prefixes and byte counts to the debug panel. `NEXT_PUBLIC_DEBUG_TAMPER=true` flips a bit in the third file chunk during development to exercise integrity failure.
 
@@ -342,9 +342,38 @@ See the [interface guide](docs/INTERFACE.md) for the Nearby and workspace layout
 
 Nearby uses a dedicated unauthenticated `/ws/nearby` WebSocket endpoint. Its module owns in-memory groups and signaling state and imports no database, authentication, or workspace code. The authenticated `/ws` handles workspace and account signaling; the anonymous channel cannot reach those handlers. No Nearby presence, text, or transfer metadata is written to PostgreSQL. Health exposes only anonymous socket, enabled-peer, and group counts.
 
+Room membership is held only in server memory and is independent of IP-group presence. Peer listings carry source sets (`network` and/or `room`), while join/leave events add or remove one source; a peer remains visible while any shared source remains. A room code is never included in logs. Closing a tab or leaving Nearby removes room membership when the WebSocket close/disable reaches the server. Room signaling uses the same 120 messages-per-minute per-socket limit as other Nearby signals.
+
 The server groups clients by an HMAC of normalized client IP using `NEARBY_SECRET`. `TRUST_PROXY_HOPS` selects the trusted X-Forwarded-For entry from the right (`0` uses the socket address; default `1`). This is same-public-IP grouping, not LAN discovery: CGNAT, VPNs, and office or campus NAT can group strangers or split devices on one physical network. The six-character group ID is diagnostic only. The server reads client IP for grouping and rate limits but never persists it or logs it. `ALLOWED_ORIGIN` is checked for WebSocket upgrades. Origin checks deter casual browser abuse only; scripted clients can set Origin.
 
+Anonymous Nearby room WebSocket protocol (strict JSON):
+
+| Direction | Message | Fields | Meaning |
+| --- | --- | --- | --- |
+| Client → server | `room-create` | none | Create a room after `nearby-enable` |
+| Client → server | `room-join` | `code` | Join an open room after local normalization |
+| Client → server | `room-leave` | none | Leave only the room source |
+| Client → server | `room-lock` | `locked` | Host changes whether new joins are accepted |
+| Server → client | `room-created` | `code`, `expiresAt` | Room code and absolute expiry time |
+| Server → client | `room-joined` | `peers`, `locked`, `host`, `expiresAt`, `iceServers`, `ttlSeconds`, `relayAvailable` | Snapshot plus room-only ICE config |
+| Client → server | `room-ice-refresh` | none | Ask to refresh a provider credential |
+| Server → client | `room-ice-refreshed` | `iceServers`, `ttlSeconds`, `relayAvailable` | Updated room ICE config, broadcast only to room members |
+| Server → client | `room-closed` | `reason` | Room expired |
+| Server → client | `room-locked` | `locked` | Lock state changed |
+| Server → client | `nearby-peers` | `peers` | Snapshot with non-empty `sources: ('network' | 'room')[]` |
+| Server → client | `nearby-peer-joined` | `peer`, `source` | Adds exactly one discovery source |
+| Server → client | `nearby-peer-left` | `peerId`, `source` | Removes exactly one discovery source |
+| Client ↔ server | `nearby-signal` | `to`/`from`, `data` | Relayed only while at least one shared source exists; 120 per socket per minute |
+
 A nearby key is generated independently from account identity, non-extractable, and stored in a separate IndexedDB database. The fingerprint is SHA-256 of its raw public key. The server validates X25519 (32-byte raw key) or P-256 (65-byte uncompressed point) and computes the listed fingerprint itself. It cannot verify private-key possession; peers verify it with the nearby-only hello handshake. Aliases and fingerprint block lists are local browser storage. Clearing browser data silently creates a new device key and alias. Nearby peers can see each other's alias and fingerprint and can send connection requests, manual-accept file offers, and sealed text. No account name or workspace membership is disclosed by Nearby.
+
+Nearby room codes let devices join the same ephemeral discovery group across different public IPs. Codes are six Crockford Base32 characters (about 1.07 billion possibilities), generated with a server CSPRNG, normalized for spaces, dashes, and common O/I/L substitutions, and kept only in memory. Rooms allow eight members, expire after two hours, disappear when empty, and support host locking and oldest-member host handover. Creation is limited to five per minute and three active rooms per source IP; joins are limited to ten per minute per source IP, and five consecutive failed joins trigger a five-minute IP block. Wrong, locked, expired, and full codes return the same generic error. Room peers use the same handshake, identity check, block list, and manual transfer acceptance as network peers. The server relays signaling only when two peers share an IP group or room. Both peers can see each other's public IP through their WebRTC connection; share codes only with people you trust.
+
+### TURN and ICE credentials
+
+Workspace ICE configuration is available only to authenticated sessions at `/api/ice-servers` (30 requests per user per minute). Set `ICE_MODE=provider` with a Cloudflare Realtime TURN key ID and server-side API token to issue short-lived credentials. `ICE_MODE=static` uses private TURN settings for authenticated sessions. Anonymous room members receive provider credentials in room WebSocket messages; they receive STUN only in static mode unless `NEARBY_ALLOW_STATIC_TURN=true`. Anonymous issuance is limited to 20 credentials per source IP per hour and 500 per server per UTC day by default. The global counter is in memory and resets on process restart, so use an upstream quota for multi-instance deployments. Keep provider secrets on the signal service. Configure `NEXT_PUBLIC_ICE_URLS` with the ICE hostnames allowed by the web Content Security Policy. The previous TURN credential was public in the web bundle and must be rotated in the provider dashboard before deployment.
+
+Nearby room peers report `DIRECT` or `RELAYED` from the selected ICE candidate pair. Files larger than 50 MB are blocked only when the room connection is relayed; the receiver also declines an oversized offer when its selected pair is relayed. Direct room transfers, same-network transfers, smaller files, and text are unaffected.
 
 The Phase 4 hello fields remain unchanged. On the nearby channel only, each side commits to SHA-256 of the exact hello JSON string before revealing hello (`hello-commit`, at most 128 bytes). A hello without a prior commitment, a duplicate commitment, or a commitment mismatch fails and closes the channel. The session key then seals the ready confirmation. Safety words use `sas-wordlist-v1`: SHA-256 of UTF-8 `zerocloud/v1/sas` followed by the two raw 32-byte fingerprints sorted bytewise and the two raw 32-byte hello nonces sorted independently bytewise. The digest is read MSB-first as consecutive 11-bit indices into the bundled 2048-entry list; the first four words are shown only when the user chooses Verify. The words are meaningful only because of commit-then-reveal. The 44 bits give an attacker a 2^-44 chance per attempt; a failed attempt appears to users as mismatching words. Compare them over a trusted channel. A malicious server can still deny service or attempt an active relay attack.
 

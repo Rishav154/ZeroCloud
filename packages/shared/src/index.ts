@@ -18,6 +18,17 @@ export const peerIdSchema = z.string().uuid();
 export const workspaceIdSchema = z.string().uuid();
 export const userIdSchema = z.string().uuid();
 export const workspaceRoleSchema = z.enum(["owner", "editor", "viewer"]);
+export const displayNameSchema = z.string().refine((name) => !/[\u0000-\u001f\u007f-\u009f]/.test(name), "Display name cannot contain control characters").trim().min(1).max(80);
+export const passwordChangeFormSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8),
+  confirmNewPassword: z.string(),
+}).refine((input) => input.newPassword === input.confirmNewPassword, {
+  path: ["confirmNewPassword"], message: "The new passwords do not match.",
+}).refine((input) => input.newPassword !== input.currentPassword, {
+  path: ["newPassword"], message: "Choose a password different from your current one.",
+});
+export const updateDisplayNameSchema = z.object({ displayName: displayNameSchema }).strict();
 
 export const peerDirectoryEntrySchema = z.object({
   peerId: peerIdSchema,
@@ -59,6 +70,15 @@ export const signalDataSchema = z.union([offerSignalSchema, iceSignalSchema]);
 
 export const nearbyAliasSchema = z.string().min(1).max(24).regex(/^[A-Za-z0-9 _-]+$/);
 export const nearbyPeerSchema = z.object({ peerId: peerIdSchema, alias: nearbyAliasSchema, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), keyAlg: z.enum(["X25519", "P-256"]) }).strict();
+export const nearbySourceSchema = z.enum(["network", "room"]);
+export const nearbyPeerListingSchema = nearbyPeerSchema.extend({ sources: z.array(nearbySourceSchema).min(1).max(2).refine((sources) => new Set(sources).size === sources.length) }).strict();
+export const nearbyRoomCodeSchema = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{6}$/);
+export const nearbyRoomCreateSchema = z.object({ type: z.literal("room-create") }).strict();
+export const nearbyRoomJoinSchema = z.object({ type: z.literal("room-join"), code: z.string().max(16) }).strict();
+export const nearbyRoomLeaveSchema = z.object({ type: z.literal("room-leave") }).strict();
+export const nearbyRoomLockSchema = z.object({ type: z.literal("room-lock"), locked: z.boolean() }).strict();
+export const nearbyRoomIceRefreshSchema = z.object({ type: z.literal("room-ice-refresh") }).strict();
+export const nearbyRoomClientMessageSchema = z.union([nearbyRoomCreateSchema, nearbyRoomJoinSchema, nearbyRoomLeaveSchema, nearbyRoomLockSchema, nearbyRoomIceRefreshSchema]);
 export const connectRequestSchema = z.object({ kind: z.literal("connect-request") }).strict();
 export const nearbyOfferSignalSchema = z.object({ kind: z.enum(["offer", "answer"]), sdp: z.string() }).strict();
 export const nearbyIceSignalSchema = z.object({ kind: z.literal("ice"), candidate: z.object({ candidate: z.string(), sdpMid: z.string().nullable().optional(), sdpMLineIndex: z.number().nullable().optional(), usernameFragment: z.string().nullable().optional() }).strict() }).strict();
@@ -66,9 +86,16 @@ export const nearbySignalDataSchema = z.union([nearbyOfferSignalSchema, nearbyIc
 export const nearbyEnableSchema = z.object({ type: z.literal("nearby-enable"), peerId: peerIdSchema, alias: nearbyAliasSchema }).strict();
 export const nearbyDisableSchema = z.object({ type: z.literal("nearby-disable") }).strict();
 export const nearbyRelaySchema = z.object({ type: z.literal("nearby-signal"), to: peerIdSchema, data: nearbySignalDataSchema }).strict();
-export const nearbyPeersSchema = z.object({ type: z.literal("nearby-peers"), peers: z.array(nearbyPeerSchema) }).strict();
-export const nearbyPeerJoinedSchema = z.object({ type: z.literal("nearby-peer-joined"), peer: nearbyPeerSchema }).strict();
-export const nearbyPeerLeftSchema = z.object({ type: z.literal("nearby-peer-left"), peerId: peerIdSchema }).strict();
+export const nearbyPeersSchema = z.object({ type: z.literal("nearby-peers"), peers: z.array(nearbyPeerListingSchema) }).strict();
+export const nearbyPeerJoinedSchema = z.object({ type: z.literal("nearby-peer-joined"), peer: nearbyPeerSchema, source: nearbySourceSchema }).strict();
+export const nearbyPeerLeftSchema = z.object({ type: z.literal("nearby-peer-left"), peerId: peerIdSchema, source: nearbySourceSchema }).strict();
+export const nearbyRoomCreatedSchema = z.object({ type: z.literal("room-created"), code: nearbyRoomCodeSchema, expiresAt: z.number().int() }).strict();
+export const iceServerSchema = z.object({ urls: z.union([z.string().url(), z.array(z.string().url()).min(1)]), username: z.string().optional(), credential: z.string().optional() }).strict();
+export const nearbyRoomJoinedSchema = z.object({ type: z.literal("room-joined"), peers: z.array(nearbyPeerListingSchema), locked: z.boolean(), host: z.boolean(), expiresAt: z.number().int(), iceServers: z.array(iceServerSchema), ttlSeconds: z.number().int().nonnegative(), relayAvailable: z.boolean() }).strict();
+export const nearbyRoomIceRefreshedSchema = z.object({ type: z.literal("room-ice-refreshed"), iceServers: z.array(iceServerSchema), ttlSeconds: z.number().int().nonnegative(), relayAvailable: z.boolean() }).strict();
+export const nearbyRoomClosedSchema = z.object({ type: z.literal("room-closed"), reason: z.string().max(80) }).strict();
+export const nearbyRoomLockedSchema = z.object({ type: z.literal("room-locked"), locked: z.boolean() }).strict();
+export const nearbyRoomNotificationSchema = z.object({ type: z.literal("nearby-room-notification"), alias: nearbyAliasSchema }).strict();
 export const nearbyForwardedSignalSchema = z.object({ type: z.literal("nearby-signal"), from: peerIdSchema, data: nearbySignalDataSchema }).strict();
 export const nearbyGroupInfoSchema = z.object({ type: z.literal("nearby-group-info"), groupId: z.string().regex(/^[a-f0-9]{6}$/) }).strict();
 export const nearbyFileOfferSchema = z.object({ type: z.literal("nearby-file-offer"), transferId: z.number().int().nonnegative().max(0xffffffff), sealed: z.string().min(1) }).strict();
@@ -191,6 +218,12 @@ export const serverMessageSchema = z.union([
   nearbyPeerLeftSchema,
   nearbyForwardedSignalSchema,
   nearbyGroupInfoSchema,
+  nearbyRoomCreatedSchema,
+  nearbyRoomJoinedSchema,
+  nearbyRoomIceRefreshedSchema,
+  nearbyRoomClosedSchema,
+  nearbyRoomLockedSchema,
+  nearbyRoomNotificationSchema,
 ]);
 
 export const signalMessageSchema = z.union([
@@ -212,6 +245,7 @@ export const syncFileOfferSchema = z.object({
 }).strict();
 
 export const MAX_FILE_SIZE = 500 * 1024 * 1024;
+export const NEARBY_RELAY_MAX_BYTES = 50 * 1024 * 1024;
 export const FILE_CHUNK_SIZE = 16 * 1024;
 
 export const fileOfferSchema = z.object({
@@ -380,6 +414,12 @@ export type JoinMessage = z.infer<typeof joinSchema>;
 export type LeaveMessage = z.infer<typeof leaveSchema>;
 export type SignalData = z.infer<typeof signalDataSchema>;
 export type NearbyPeer = z.infer<typeof nearbyPeerSchema>;
+export type NearbySource = z.infer<typeof nearbySourceSchema>;
+export type NearbyPeerListing = z.infer<typeof nearbyPeerListingSchema>;
+export function normalizeNearbyRoomCode(input: string): string | null {
+  const normalized = input.toUpperCase().replace(/[ -]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  return nearbyRoomCodeSchema.safeParse(normalized).success ? normalized : null;
+}
 export type NearbySignalData = z.infer<typeof nearbySignalDataSchema>;
 export type NearbyClientMessage = z.infer<typeof nearbyEnableSchema | typeof nearbyDisableSchema | typeof nearbyRelaySchema>;
 export type ClientSignalMessage = z.infer<typeof clientMessageSchema>;

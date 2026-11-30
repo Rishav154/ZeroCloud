@@ -91,4 +91,33 @@ describe("web transfer primitives", () => {
       expect(transferStates).toEqual([`rejected:${rejectionReason}`]);
     },
   );
+
+  it("cancels outstanding incoming transfers when a nearby source disappears", async () => {
+    const channel = { readyState: "open", send: () => {} } as unknown as RTCDataChannel;
+    const context: PeerCryptoContext = {
+      sessionKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]),
+      localFingerprint: "1".repeat(64), remoteFingerprint: "2".repeat(64), localNonce: new Uint8Array(32).fill(1), remoteNonce: new Uint8Array(32).fill(2),
+    };
+    const receiver = new FileReceiver("remote-peer", channel, context, () => "owner");
+    const states: string[] = [];
+    receiver.events.on("transfer", (transfer) => states.push(transfer.state));
+    const offer = { fileKey: bytesToBase64(new Uint8Array(32).fill(3)), name: "test.txt", mime: "text/plain", size: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", chunkSize: 16 * 1024, totalChunks: 0, lastModified: 1 };
+    const sealed = await seal(context.sessionKey, new TextEncoder().encode(JSON.stringify(offer)), remoteToLocalAad(context, "file-offer", 14));
+    await receiver.handleString(JSON.stringify({ type: "file-offer", transferId: 14, sealed: bytesToBase64(sealed) }));
+    receiver.cancelAll("Nearby peer left");
+    expect(states).toEqual(["waiting", "cancelled"]);
+    receiver.dispose();
+  });
+
+  it("auto-declines a relayed room offer above 50 MB while allowing direct room offers", async () => {
+    const context: PeerCryptoContext = { sessionKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]), localFingerprint: "1".repeat(64), remoteFingerprint: "2".repeat(64), localNonce: new Uint8Array(32).fill(1), remoteNonce: new Uint8Array(32).fill(2) };
+    const offer = { fileKey: bytesToBase64(new Uint8Array(32).fill(3)), name: "large.bin", mime: "application/octet-stream", size: 51 * 1024 * 1024, sha256: "a".repeat(64), chunkSize: 16 * 1024, totalChunks: chunkCount(51 * 1024 * 1024), lastModified: 1 };
+    const makeReceiver = async (rejectOffer: (size: number) => string | null) => { const sent: string[] = []; const channel = { readyState: "open", send: (message: string) => sent.push(message) } as unknown as RTCDataChannel; const receiver = new FileReceiver("remote-peer", channel, context, () => "owner", rejectOffer); const sealed = await seal(context.sessionKey, new TextEncoder().encode(JSON.stringify(offer)), remoteToLocalAad(context, "file-offer", 51)); await receiver.handleString(JSON.stringify({ type: "file-offer", transferId: 51, sealed: bytesToBase64(sealed) })); return { sent, receiver }; };
+    const relayed = await makeReceiver((size) => size > 50 * 1024 * 1024 ? "Relayed room file limit is 50 MB" : null);
+    expect(relayed.sent).toContain(JSON.stringify({ type: "file-reject", transferId: 51, reason: "Relayed room file limit is 50 MB" }));
+    relayed.receiver.dispose();
+    const direct = await makeReceiver(() => null);
+    expect(direct.sent).toEqual([]);
+    direct.receiver.dispose();
+  });
 });

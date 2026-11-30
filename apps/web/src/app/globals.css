@@ -64,6 +64,7 @@ button:active { transform: scale(.98); }
 .zc-bottom-nav { display: none; }
 .zc-footer { position: fixed; right: 22px; bottom: 12px; z-index: 5; }
 .zc-footer { display: flex; align-items: center; gap: 8px; }
+.zc-footer { padding: 4px; border-radius: 8px; background: #0f1110d9; }
 .zc-footer a, .zc-footer span { color: var(--zc-muted); text-decoration: none; font-size: 11px; }
 .zc-footer a:hover { color: var(--zc-text); }
 
@@ -323,7 +324,7 @@ main { animation: zc-route-in 160ms ease-out both; }
   .zc-account-menu { display: none; }
   .zc-bottom-nav { position: fixed; z-index: 45; inset: auto 0 0; height: 62px; display: flex; justify-content: space-around; align-items: center; background: #171a18f5; border-top: 1px solid var(--zc-border); padding: 0 10px env(safe-area-inset-bottom); backdrop-filter: blur(8px); }
   .zc-bottom-nav a, .zc-bottom-nav button { flex: 1; min-height: 44px; text-align: center; display: grid; place-items: center; font-size: 12px; }
-  .zc-footer { display: none; }
+  .zc-footer { position: relative; right: auto; bottom: auto; justify-content: center; padding: 12px 0 20px; background: transparent; }
   .zc-page { padding: 24px 16px 44px; }
   .zc-legal-page { padding-top: 28px; padding-bottom: 76px; }
   .zc-legal-heading { display: block; }
@@ -680,6 +681,7 @@ html:has(.zc-nearby-app), body:has(.zc-nearby-app) { width: 100%; height: 100%; 
 .zc-signin-prompt { position: absolute; z-index: 2; top: 50%; left: calc(50% + 105px); right: clamp(132px, 14vw, 220px); margin: 0; transform: translateY(-50%); color: var(--zc-secondary); text-align: center; font-size: 10px; line-height: 1.45; }
 .zc-topbar { position: relative; z-index: 30; height: 72px; padding: 0 clamp(22px, 2.5vw, 64px); }
 .zc-wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; letter-spacing: .005em; text-transform: lowercase; }
+.zc-wordmark img { display: block; width: 132px; height: auto; }
 .zc-brand-mark { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: var(--zc-text); }
 .zc-main-nav { position: absolute; left: 50%; top: 50%; height: 44px; transform: translate(-50%, -50%); gap: 5px; }
 .zc-main-nav a { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; padding: 0 21px; border: 1px solid transparent; border-radius: 999px; font-size: 15px; transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease; }

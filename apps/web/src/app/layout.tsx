@@ -10,7 +10,15 @@ const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-space
 
 export const metadata: Metadata = {
   title: "ZeroCloud",
-  description: "ZeroCloud signalling connection demo",
+  description: "Peer-to-peer sharing and encrypted workspaces with ZeroCloud.",
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "any" },
+    ],
+    apple: "/apple-icon.png",
+  },
+  manifest: "/manifest.webmanifest",
 };
 
 export const dynamic = "force-dynamic";

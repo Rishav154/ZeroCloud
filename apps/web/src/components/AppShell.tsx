@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { useAuthStore } from "../lib/auth/session";
@@ -55,7 +56,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   return (
     <div className={`zc-app-shell${nearbyCurrent ? " zc-nearby-app" : ""}`}>
       <header className="zc-topbar">
-        <Link className="zc-wordmark" href="/" aria-label="ZeroCloud home"><span className="zc-brand-mark" aria-hidden="true" /><span>zerocloud</span></Link>
+        <Link className="zc-wordmark" href="/" aria-label="ZeroCloud home"><Image src="/logo-lockup.svg" alt="" width={210} height={48} priority unoptimized /></Link>
         <nav className="zc-main-nav" aria-label="Main navigation">
           <Link href="/" aria-current={nearbyCurrent ? "page" : undefined}>Nearby</Link>
           <Link href="/workspaces" aria-current={workspacesCurrent ? "page" : undefined}>Workspaces</Link>

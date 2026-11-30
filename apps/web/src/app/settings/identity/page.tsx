@@ -114,8 +114,8 @@ export default function IdentitySettingsPage() {
 
       <section aria-labelledby="storage-heading" className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 sm:p-6">
         <h2 id="storage-heading" className="text-base font-semibold">Storage</h2>
-        {!storageSupported ? <p className="mt-3 text-sm text-zinc-400">Persistent storage status is not available in this browser.</p> : persisted === null ? <p role="status" className="mt-3 text-sm text-zinc-400">Checking this browser’s storage status…</p> : persisted === true ? <p className="mt-3 text-sm text-zinc-300">Stored on this device.</p> : <div className="mt-4 rounded-xl border border-amber-800/70 bg-amber-950/20 p-4">
-          <p className="text-sm text-zinc-200">Browser cleanup or low disk space can remove this identity. Without a recoverable account backup, it cannot be restored.</p>
+        {!storageSupported ? <p className="mt-3 text-sm text-zinc-400">Persistent storage status is not available in this browser.</p> : persisted === null ? <p role="status" className="mt-3 text-sm text-zinc-400">Checking this browser’s storage status…</p> : persisted === true ? <p className="mt-3 text-sm text-zinc-300">Stored on this device.</p> : <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-950/30 p-4">
+          <p className="text-sm text-zinc-300">Ask the browser to keep this device’s local identity between visits.</p>
           <Button type="button" variant="outline" className="mt-4" disabled={storageBusy} onClick={() => void requestStorage()}>{storageBusy ? "Requesting…" : "Request persistent storage"}</Button>
         </div>}
         {storageMessage && <p role="status" aria-live="polite" className="mt-3 text-sm text-zinc-400">{storageMessage}</p>}

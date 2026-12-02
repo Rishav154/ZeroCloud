@@ -20,7 +20,7 @@ import {
   updateDisplayNameSchema,
 } from "@zerocloud/shared";
 import { z } from "zod";
-import { sessionUserSchema, type AuthSession, type SessionUser } from "./session";
+import { sessionUserSchema, useAuthStore, type AuthSession, type SessionUser } from "./session";
 import { loadIdentityByFingerprint, resetIdentity, saveIdentity, setActiveIdentity } from "../identity/identityStore";
 import { validatePassword } from "./passwordPolicy";
 
@@ -60,6 +60,13 @@ async function request<T>(path: string, schema: z.ZodType<T>, init: RequestInit 
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
+    const hasBearer = Boolean(new Headers(init.headers).get("authorization"));
+    if (response.status === 401 && hasBearer) {
+      useAuthStore.getState().clearSession();
+      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+        window.location.assign(`/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+      }
+    }
     const error = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).safeParse(payload);
     throw new ApiError(error.success ? error.data.error.message : "Request failed", error.success ? error.data.error.code : "REQUEST_FAILED", response.status, payload);
   }

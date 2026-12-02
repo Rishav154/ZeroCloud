@@ -15,7 +15,6 @@ export async function createSessionToken(
     .setIssuer(ISSUER)
     .setSubject(userId)
     .setIssuedAt()
-    .setExpirationTime("12h")
     .sign(new TextEncoder().encode(secret));
 }
 
@@ -28,13 +27,15 @@ export async function verifySessionToken(
     new TextEncoder().encode(secret),
     { algorithms: ["HS256"], issuer: ISSUER },
   );
-  if (typeof payload.sub !== "string" || typeof payload.exp !== "number") {
+  if (typeof payload.sub !== "string" || (payload.exp !== undefined && typeof payload.exp !== "number")) {
     throw new Error("Invalid session token");
   }
   if (payload.tokenVersion !== undefined && (typeof payload.tokenVersion !== "number" || !Number.isInteger(payload.tokenVersion))) throw new Error("Invalid session token version");
   return {
     userId: payload.sub,
-    expiresAt: payload.exp,
+    // New sessions remain valid until their token version is revoked. Legacy
+    // tokens still carry exp and are checked by jwtVerify above.
+    expiresAt: typeof payload.exp === "number" ? payload.exp : Number.POSITIVE_INFINITY,
     tokenVersion: typeof payload.tokenVersion === "number" ? payload.tokenVersion : 0,
   };
 }

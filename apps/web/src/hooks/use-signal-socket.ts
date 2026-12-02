@@ -7,6 +7,7 @@ import {
   type ServerSignalMessage,
 } from "@zerocloud/shared";
 import { useSignalStore } from "../lib/signal-store";
+import { useAuthStore } from "../lib/auth/session";
 import { publicConfig } from "../lib/config";
 
 const signalUrl = publicConfig.NEXT_PUBLIC_SIGNAL_URL;
@@ -93,9 +94,13 @@ export function useSignalSocket(
         }
         handlersRef.current.onMessage(parsed.data);
       });
-      socket.addEventListener("close", () => {
+      socket.addEventListener("close", (event: CloseEvent) => {
         clearTimeout(wakingTimer);
         if (socketRef.current === socket) socketRef.current = null;
+        if (event.code === 4401) {
+          useAuthStore.getState().clearSession();
+          return;
+        }
         scheduleReconnect();
       });
       socket.addEventListener("error", () => socket.close());

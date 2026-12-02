@@ -228,12 +228,14 @@ export class WorkspaceHub {
       state.userId = userId;
       state.userSlotAcquired = Boolean(this.connectionLimits);
       clearTimeout(state.authTimer);
-      const expiresIn = Math.max(0, expiresAt * 1000 - Date.now());
-      state.authTimer = setTimeout(
-        () => state.socket.close(4401, "Session expired"),
-        expiresIn,
-      );
-      state.authTimer.unref();
+      if (Number.isFinite(expiresAt)) {
+        const expiresIn = Math.max(0, expiresAt * 1000 - Date.now());
+        state.authTimer = setTimeout(
+          () => state.socket.close(4401, "Session expired"),
+          expiresIn,
+        );
+        state.authTimer.unref();
+      }
       this.send(state.socket, { type: "authenticated", userId });
       this.log(null, null, "authenticated");
       return;

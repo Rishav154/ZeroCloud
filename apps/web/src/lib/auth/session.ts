@@ -39,6 +39,11 @@ type AuthState = {
 };
 
 const SESSION_KEY = "zerocloud.session";
+let storageSyncInstalled = false;
+
+function storage(): Storage {
+  return window.localStorage;
+}
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   accessToken: null,
@@ -47,26 +52,39 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   ready: false,
   hydrate: () => {
     if (typeof window === "undefined") return;
+    if (!storageSyncInstalled) {
+      window.addEventListener("storage", (event) => {
+        if (event.key === SESSION_KEY || event.key === null) get().hydrate();
+      });
+      storageSyncInstalled = true;
+    }
     try {
-      const raw = sessionStorage.getItem(SESSION_KEY);
+      const local = storage();
+      const legacy = window.sessionStorage;
+      const raw = local.getItem(SESSION_KEY) ?? legacy.getItem(SESSION_KEY);
       const parsed = raw
         ? storedSessionSchema.safeParse(JSON.parse(raw))
         : null;
       if (parsed?.success) {
+        local.setItem(SESSION_KEY, JSON.stringify(parsed.data));
+        legacy.removeItem(SESSION_KEY);
         set({ ...parsed.data, ready: true });
         if (parsed.data.user.fingerprint) void setActiveIdentity(parsed.data.user.fingerprint).catch(() => undefined);
       } else {
-        sessionStorage.removeItem(SESSION_KEY);
+        local.removeItem(SESSION_KEY);
+        legacy.removeItem(SESSION_KEY);
+        workspaceKeyring.clearAll();
+        void clearActiveIdentity().catch(() => undefined);
         set({ accessToken: null, user: null, vault: false, ready: true });
       }
     } catch {
-      sessionStorage.removeItem(SESSION_KEY);
+      try { storage().removeItem(SESSION_KEY); } catch { /* Storage can be unavailable in private browsing. */ }
       set({ accessToken: null, user: null, vault: false, ready: true });
     }
   },
   setSession: (session) => {
     workspaceKeyring.clearAll();
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    storage().setItem(SESSION_KEY, JSON.stringify(session));
     if (session.user.fingerprint) void setActiveIdentity(session.user.fingerprint).catch(() => undefined);
     else void clearActiveIdentity().catch(() => undefined);
     set({ ...session, ready: true });
@@ -75,13 +93,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const current = get();
     if (!current.accessToken) return;
     const session = { accessToken: current.accessToken, user, vault: current.vault };
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    storage().setItem(SESSION_KEY, JSON.stringify(session));
     set({ user });
   },
   clearSession: () => {
+    const accessToken = get().accessToken;
     workspaceKeyring.clearAll();
-    sessionStorage.removeItem(SESSION_KEY);
+    try { storage().removeItem(SESSION_KEY); } catch { /* Storage can be unavailable in private browsing. */ }
     void clearActiveIdentity().catch(() => undefined);
     set({ accessToken: null, user: null, vault: false, ready: true });
+    if (accessToken) {
+      const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
+      void fetch(`${apiBase}/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${accessToken}` }, keepalive: true }).catch(() => undefined);
+    }
   },
 }));

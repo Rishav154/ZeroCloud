@@ -783,6 +783,11 @@ export function createApiRouter(
     next();
   });
 
+  router.post("/auth/logout", async (_request, response) => {
+    await pool.query("UPDATE users SET token_version = token_version + 1 WHERE id = $1", [authenticatedUserId(response)]);
+    response.sendStatus(204);
+  });
+
   router.get("/ice-servers", perUserLimit(30, 60_000, "Too many ICE credential requests"), async (_request, response) => {
     try {
       const iceConfig: IceConfig = {

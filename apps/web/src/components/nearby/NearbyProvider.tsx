@@ -33,6 +33,8 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
   const sendRef = useRef<((message: unknown) => boolean) | null>(null);
   const pendingSecretsRef = useRef(new Map<string, Extract<NearbyControlPayload, { type: "workspace-invite" }>>());
   const pendingRedeemRef = useRef<string | null>(null);
+  const nearbyReadyRef = useRef(false);
+  const queuedRoomActionRef = useRef<{ type: "create" } | { type: "join"; code: string } | null>(null);
   const previousTokenRef = useRef<string | null>(null);
   const expiryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const verifiedRef = useRef<Set<string>>(new Set());
@@ -66,7 +68,15 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
     const manager = managerRef.current;
     const store = useNearbyStore.getState();
     const isSelf = (peer: { peerId: string; fingerprint: string }): boolean => peer.peerId === manager?.localPeerId || peer.fingerprint === identity?.fingerprint;
-    if (message.type === "nearby-peers") { const peers = message.peers.filter((peer) => !isSelf(peer)); store.setPeers(peers); manager?.updateDirectory(peers); }
+    if (message.type === "nearby-peers") {
+      const peers = message.peers.filter((peer) => !isSelf(peer)); store.setPeers(peers); manager?.updateDirectory(peers);
+      nearbyReadyRef.current = true;
+      const queued = queuedRoomActionRef.current;
+      if (queued) {
+        queuedRoomActionRef.current = null;
+        sendRef.current?.(queued.type === "create" ? { type: "room-create" } : { type: "room-join", code: queued.code });
+      }
+    }
     else if (message.type === "nearby-peer-joined" && !isSelf(message.peer)) { store.addPeerSource(message.peer, message.source); manager?.updateDirectory(Object.values(useNearbyStore.getState().peers)); }
     else if (message.type === "nearby-peer-left") { if (store.removePeerSource(message.peerId, message.source)) { manager?.remove(message.peerId); for (const offer of useNearbyStore.getState().offers.filter((item) => item.peerId === message.peerId && (item.state === "pending" || item.state === "receiving"))) useNearbyStore.getState().setOffer({ ...offer, state: "cancelled", error: "Peer left Nearby" }); } manager?.updateDirectory(Object.values(useNearbyStore.getState().peers)); }
     else if (message.type === "nearby-signal") void manager?.handleSignal(message.from, message.data);
@@ -81,13 +91,18 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
     else if (message.type === "error" && ["ROOM_EXISTS", "ROOM_LIMIT", "RATE_LIMITED", "NOT_ENABLED"].includes(message.code)) store.setRoomMessage(message.message);
   }, [identity]);
   const onOpen = useCallback(() => {
+    nearbyReadyRef.current = false;
     const alias = pendingAlias ?? visibleAliasRef.current;
     if (!alias || !identity || !managerRef.current || !sendRef.current) return;
     const peerId = crypto.randomUUID(); managerRef.current.localPeerId = peerId;
-    if (sendRef.current({ type: "nearby-enable", peerId, alias, publicKey: btoa(String.fromCharCode(...identity.publicKeyRaw)), keyAlg: identity.algorithm })) { managerRef.current.enable([]); useNearbyStore.getState().setEnabled(true); if (roomCodeRef.current) sendRef.current({ type: "room-join", code: roomCodeRef.current }); }
+    if (sendRef.current({ type: "nearby-enable", peerId, alias, publicKey: btoa(String.fromCharCode(...identity.publicKeyRaw)), keyAlg: identity.algorithm })) {
+      managerRef.current.enable([]);
+      useNearbyStore.getState().setEnabled(true);
+      if (roomCodeRef.current && !queuedRoomActionRef.current) queuedRoomActionRef.current = { type: "join", code: roomCodeRef.current };
+    }
     setPendingAlias(null);
   }, [pendingAlias, identity]);
-  const onDisconnect = useCallback(() => { managerRef.current?.disable(); useNearbyStore.getState().reset(true); }, []);
+  const onDisconnect = useCallback(() => { nearbyReadyRef.current = false; managerRef.current?.disable(); useNearbyStore.getState().reset(true); }, []);
   const { send } = useAnonymousNearbySocket((value) => {
     const parsed = parseServerMessage(JSON.stringify(value));
     if (parsed.success) onMessage(parsed.data);
@@ -142,9 +157,9 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
     enable(loadAlias());
   }, [enable, identity]);
   const disable = useCallback((): void => { visibleAliasRef.current = null; setVisible(false); sendRef.current?.({ type: "room-leave" }); sendRef.current?.({ type: "nearby-disable" }); if (roomIceTimer.current) clearTimeout(roomIceTimer.current); roomCodeRef.current = null; managerRef.current?.disable(); useNearbyStore.getState().reset(true); setPendingAlias(null); }, []);
-  const createRoom = useCallback((): void => { sendRef.current?.({ type: "room-create" }); }, []);
+  const createRoom = useCallback((): void => { if (nearbyReadyRef.current) sendRef.current?.({ type: "room-create" }); else queuedRoomActionRef.current = { type: "create" }; }, []);
   const leaveRoom = useCallback((): void => { sendRef.current?.({ type: "room-leave" }); if (roomIceTimer.current) clearTimeout(roomIceTimer.current); roomCodeRef.current = null; const before = Object.values(useNearbyStore.getState().peers); for (const peer of before) useNearbyStore.getState().removePeerSource(peer.peerId, "room"); const remaining = Object.values(useNearbyStore.getState().peers); for (const peer of before) if (!remaining.some((entry) => entry.peerId === peer.peerId)) managerRef.current?.remove(peer.peerId); managerRef.current?.updateDirectory(remaining); useNearbyStore.getState().setRoom(null); }, []);
-  const joinRoom = useCallback((input: string): boolean => { const code = normalizeNearbyRoomCode(input); if (!code) return false; if (roomCodeRef.current) leaveRoom(); if (!sendRef.current?.({ type: "room-join", code })) return false; roomCodeRef.current = code; useNearbyStore.getState().setRoomMessage(null); return true; }, [leaveRoom]);
+  const joinRoom = useCallback((input: string): boolean => { const code = normalizeNearbyRoomCode(input); if (!code) return false; if (roomCodeRef.current) leaveRoom(); if (nearbyReadyRef.current) { if (!sendRef.current?.({ type: "room-join", code })) return false; } else queuedRoomActionRef.current = { type: "join", code }; roomCodeRef.current = code; useNearbyStore.getState().setRoomMessage(null); return true; }, [leaveRoom]);
   const lockRoom = useCallback((locked: boolean): void => { sendRef.current?.({ type: "room-lock", locked }); }, []);
   const connect = useCallback((peerId: string): void => managerRef.current?.connect(peerId), []);
   const sendFile = useCallback((peerId: string, file: File): boolean => managerRef.current?.sendFile(peerId, file) ?? false, []);

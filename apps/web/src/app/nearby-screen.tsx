@@ -86,6 +86,7 @@ export default function NearbyPage() {
   const [textPending, setTextPending] = useState(false);
   const [showRoomSheet, setShowRoomSheet] = useState(false);
   const [roomInput, setRoomInput] = useState("");
+  const [joiningRoom, setJoiningRoom] = useState(false);
   const [now, setNow] = useState(Date.now());
   const picker = useRef<HTMLInputElement>(null);
   const targetPeer = useRef<string | null>(null);
@@ -126,6 +127,14 @@ export default function NearbyPage() {
     void QRCode.toDataURL(window.location.origin, { width: 144, margin: 1, color: { dark: "#eceee8", light: "#0f1110" } }).then(setSiteQr).catch(() => setSiteQr(null));
   }, []);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
+  useEffect(() => {
+    if (joiningRoom && room && !room.host) {
+      setJoiningRoom(false);
+      setRoomInput("");
+      setShowRoomSheet(false);
+    }
+  }, [joiningRoom, room]);
+  useEffect(() => { if (joiningRoom && roomMessage) setJoiningRoom(false); }, [joiningRoom, roomMessage]);
   useEffect(() => {
     const paste = (event: ClipboardEvent): void => {
       if (event.target !== document.body) return;
@@ -242,10 +251,10 @@ export default function NearbyPage() {
           {textPending && <p className="zc-dialog-copy">Connecting securely… your message will send when ready.</p>}
         </form>
       </Dialog>
-      <Dialog open={showRoomSheet} onClose={() => setShowRoomSheet(false)} title="Connect another device" className="zc-room-dialog">
+      <Dialog open={showRoomSheet} onClose={() => { setShowRoomSheet(false); setJoiningRoom(false); }} title="Connect another device" className="zc-room-dialog">
         <div className="zc-room-panel">
           {room ? <><div className="zc-room-code-row"><p className="zc-room-code">{room.code.slice(0, 3)} {room.code.slice(3)}</p><Button variant="outline" onClick={() => void navigator.clipboard.writeText(`${room.code.slice(0, 3)} ${room.code.slice(3)}`)}>Copy</Button></div><p className="zc-dialog-copy">{peers.length + 1} devices · {Math.floor(Math.max(0, room.expiresAt - now) / 60_000)}:{String(Math.floor((Math.max(0, room.expiresAt - now) % 60_000) / 1000)).padStart(2, "0")} left</p>{room.host && <label className="zc-room-lock">Lock room<input aria-label="Lock room" type="checkbox" checked={room.locked} onChange={(event) => nearby.lockRoom(event.target.checked)} /></label>}</> : <p className="zc-dialog-copy">Creating a room code…</p>}
-          <form className="zc-room-join-form" onSubmit={(event) => { event.preventDefault(); if (normalizeNearbyRoomCode(roomInput)) nearby.joinRoom(roomInput); }}><label htmlFor="nearby-room-code">Enter a room code</label><input id="nearby-room-code" className="zc-room-code-input" inputMode="text" autoCapitalize="characters" autoComplete="off" maxLength={8} placeholder="K7Q 2MX" value={roomInput} onChange={(event) => setRoomInput(event.target.value.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1"))} /></form>
+          <form className="zc-room-join-form" onSubmit={(event) => { event.preventDefault(); if (normalizeNearbyRoomCode(roomInput) && nearby.joinRoom(roomInput)) setJoiningRoom(true); }}><label htmlFor="nearby-room-code">Enter a room code</label><div className="zc-room-join-controls"><input id="nearby-room-code" className="zc-room-code-input" inputMode="text" autoCapitalize="characters" autoComplete="off" maxLength={8} placeholder="K7Q 2MX" value={roomInput} onChange={(event) => setRoomInput(event.target.value.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1"))} /><Button type="submit" variant="outline" disabled={!normalizeNearbyRoomCode(roomInput) || joiningRoom}>{joiningRoom ? "Joining…" : "Enter"}</Button></div></form>
           {roomMessage && <p className="zc-error-copy" role="status">{roomMessage}</p>}
           <p className="zc-dialog-copy">Only share a code with people you trust. Room peers can see your public IP through the connection.</p>
           {room && <Button variant="outline" onClick={() => { nearby.leaveRoom(); setShowRoomSheet(false); }}>Leave room</Button>}

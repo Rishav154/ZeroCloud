@@ -90,7 +90,7 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
     else if (message.type === "room-closed") { roomCodeRef.current = null; if (roomIceTimer.current) clearTimeout(roomIceTimer.current); const before = Object.values(store.peers); for (const peer of before) store.removePeerSource(peer.peerId, "room"); const remaining = Object.values(useNearbyStore.getState().peers); for (const peer of before) if (!remaining.some((entry) => entry.peerId === peer.peerId)) manager?.remove(peer.peerId); manager?.updateDirectory(remaining); store.setRoom(null); store.setRoomMessage("The room has closed"); }
     else if (message.type === "nearby-room-notification") { store.setRoomMessage(`${message.alias} joined the room`); if (roomToastTimer.current) clearTimeout(roomToastTimer.current); roomToastTimer.current = setTimeout(() => store.setRoomMessage(null), 3500); }
     else if (message.type === "error" && message.code === "ROOM_NOT_FOUND") { roomCodeRef.current = null; store.setRoom(null); store.setRoomMessage(message.message); }
-    else if (message.type === "error" && ["ROOM_EXISTS", "ROOM_LIMIT", "RATE_LIMITED", "NOT_ENABLED"].includes(message.code)) store.setRoomMessage(message.message);
+    else if (message.type === "error") store.setRoomMessage(message.message);
   }, [identity]);
   const onOpen = useCallback(() => {
     nearbyReadyRef.current = false;

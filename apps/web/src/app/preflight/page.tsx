@@ -140,6 +140,7 @@ async function runCheckTask(id: CheckId, onSlow: (detail: string) => void): Prom
   if (id === "nearby") {
     if (!useNearbyStore.getState().enabled) return { status: "amber", detail: "Not checked. Open Nearby to see your group id. /" };
     const nearby = useNearbyStore.getState();
+    if (!nearby.groupId) return { status: "amber", detail: `Nearby registration is pending; reconnecting. ${Object.keys(nearby.peers).length} device(s)` };
     return { status: "green", detail: `Group ${(nearby.groupId ?? "pending").slice(0, 6)}; ${Object.keys(nearby.peers).length} device(s)` };
   }
   if (id === "secure") {

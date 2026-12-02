@@ -19,6 +19,8 @@ const NearbyContext = createContext<NearbyContextValue | null>(null);
 
 export function NearbyProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { accessToken, user, hydrate } = useAuthStore();
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
   const { ensureVaultAccess } = useVaultAccess();
   const nearbyEnabled = useNearbyStore((state) => state.enabled);
   const [identity, setIdentity] = useState<StoredIdentity | null>(null);
@@ -138,11 +140,12 @@ export function NearbyProvider({ children }: Readonly<{ children: React.ReactNod
       expiryTimersRef.current.delete(payload.inviteId);
       const nextStatus = payload.declined ? "declined" : "accepted";
       useNearbyStore.getState().setInviteStatus({ ...status, status: nextStatus });
-      if (payload.declined && accessToken) void revokeWorkspaceInvite(accessToken, status.workspaceId, status.inviteId).catch(() => undefined);
+      const currentAccessToken = accessTokenRef.current;
+      if (payload.declined && currentAccessToken) void revokeWorkspaceInvite(currentAccessToken, status.workspaceId, status.inviteId).catch(() => undefined);
     });
     managerRef.current = manager;
     return () => { manager.disable(); if (roomIceTimer.current) clearTimeout(roomIceTimer.current); if (managerRef.current === manager) managerRef.current = null; useNearbyStore.getState().reset(true); };
-  }, [identity, send, accessToken]);
+  }, [identity, send]);
 
   const enable = useCallback((alias: string): boolean => {
     if (!identity) return false;
